@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="LocalPractice.TextService" version="1.0.0.0" processorArchitecture="amd64"/>
+  <file name="PracticeTip.dll">
+    <comClass clsid="{F4B1327C-525E-433B-B643-888B23D97162}" threadingModel="Apartment" />
+  </file>
+</assembly>

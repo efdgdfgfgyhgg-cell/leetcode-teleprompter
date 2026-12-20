@@ -1,0 +1,14 @@
+{
+  "name": "leetcode-teleprompter",
+  "displayName": "LeetCode Teleprompter",
+  "publisher": "offline-practice",
+  "version": "0.1.0",
+  "engines": {"vscode": "^1.80.0"},
+  "main": "./src/extension.cjs",
+  "contributes": {
+    "commands": [
+      {"command": "leetcodeTeleprompter.start", "title": "LeetCode Teleprompter: 选择练习题"},
+      {"command": "leetcodeTeleprompter.stop", "title": "LeetCode Teleprompter: 停止提示"}
+    ]
+  }
+}

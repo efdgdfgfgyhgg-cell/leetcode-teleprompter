@@ -1,0 +1,165 @@
+using System.Net;
+using System.Text.Json;
+using System.Drawing.Imaging;
+
+static class Checks {
+    static int count;
+    static void Check(bool ok,string name){
+        if(!ok)throw new InvalidOperationException("FAIL "+name);
+        Console.WriteLine("PASS "+name); count++;
+    }
+    static async Task Reject(Func<Task> run,string name){
+        try{await run();}catch(AnswerError e){
+            Check(!e.Message.Contains("PRIVATE")&&!e.Message.Contains("sk-"),name);
+            return;
+        }
+        throw new Exception("Expected rejection "+name);
+    }
+    static string Envelope(string text,string finish="stop")=>JsonSerializer.Serialize(new{
+        choices=new[]{new {message=new{content=text,reasoning_content="PRIVATE ignored"},finish_reason=finish}}});
+    static readonly string Valid=Envelope(JsonSerializer.Serialize(new{code="def test():\r\n\treturn 42\n",idea="返回答案。"}));
+    static readonly string Language="python";
+    sealed class Reply(string body,HttpStatusCode status=HttpStatusCode.OK):HttpMessageHandler {
+        public int Hits;
+        public Uri? Target;
+        public string? Payload,Auth;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req,CancellationToken ct){
+            Hits++;
+            Target=req.RequestUri;
+            Auth=req.Headers.Authorization?.ToString();
+            Payload=await req.Content!.ReadAsStringAsync(ct);
+            return new HttpResponseMessage(status){Content=new StringContent(body)};
+        }
+    }
+    // A self-contained, deterministic practice card. No desktop / clipboard / files.
+    public static byte[] Card(){
+        using var bmp=TestCard.Draw();
+        using var stream=new MemoryStream();
+        bmp.Save(stream,ImageFormat.Png);return stream.ToArray();
+    }
+    static async Task Offline(){
+        var png=Card();
+        var fake=new Reply(Valid);
+        using var http=new HttpClient(fake);
+        var result=await Qwen.SolveAsync(http,"sk-TEST-FIXTURE-PRIVATE",png,Language,"只写函数",default);
+        Check(result.Code=="def test():\n    return 42"&&result.Idea=="返回答案。","normalize CRLF and indentation");
+        Check(fake.Target?.ToString()=="https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions"&&
+              fake.Auth=="Bearer sk-TEST-FIXTURE-PRIVATE"&&fake.Hits==1,"single request to Beijing");
+        using var payload=JsonDocument.Parse(fake.Payload!);
+        var body=payload.RootElement;
+        var content=body.GetProperty("messages")[1].GetProperty("content");
+        Check(body.GetProperty("model").GetString()=="qwen4-max"&&!body.GetProperty("enable_thinking").GetBoolean()&&
+              !body.GetProperty("stream").GetBoolean()&&!fake.Payload!.Contains("PRIVATE"),"model, stateless text output, no secret in body");
+        Check(content[0].GetProperty("image_url").GetProperty("url").GetString()=="data:image/png;base64,"+Convert.ToBase64String(png)&&
+              content[1].GetProperty("text").GetString()!.Contains("只写函数"),"exact PNG and user prompt");
+        var one=Preview.For(result.Code,"def t",false);
+        var all=Preview.For(result.Code,"def t",true);
+        Check(one is {Tail:"est():",More:"",Line:0},"line mode shows typed suffix only");
+        Check(all is {Tail:"est():",More:"    return 42",Line:0},"whole answer realigns indentation");
+        Check(Preview.For(result.Code,"def test():\r\n\tr",true) is {Tail:"eturn 42",More:"",Line:1},"typing reduces remainder");
+        Check(Preview.For(result.Code,"def test():",true) is {Tail:"",More:"    return 42"},"newline boundary preserves next row");
+        Check(Preview.For(result.Code,result.Code,false)==null && Preview.For(result.Code,"different",true)==null,"hide on completion and mismatch");
+        Check(Preview.For("a\n\nc","a",true) is {More:"\nc"},"blank line stays in place");
+        foreach(var (raw,label) in new[]{
+            ("PRIVATE broken","invalid JSON"),(Envelope("PRIVATE non JSON"),"bad content"),
+            (Envelope("{\"code\":\"x\",\"idea\":\"y\"}","length"),"truncated"),
+            (Envelope("{\"code\":\"\",\"idea\":\"看不清\"}"),"empty code"),
+            (Envelope("{\"code\":\"abc\\u0000z\",\"idea\":\"idea\"}"),"NUL"),
+            (Envelope("{\"code\":\"abc\\u202ez\",\"idea\":\"idea\"}"),"hidden bidi"),
+            (Envelope(JsonSerializer.Serialize(new{code=new string('x',225),idea="x"})),"line limit"),
+            (Envelope(JsonSerializer.Serialize(new{code=string.Concat(Enumerable.Repeat("x\n",240)),idea="x"})),"row limit"),
+            (Envelope(JsonSerializer.Serialize(new{code="return 1",idea=new string('a',176)})),"idea limit")}){
+            await Reject(()=>Task.FromResult(Qwen.Parse(raw)),label);
+        }
+        foreach(var status in new[]{401,403,429,500,302}){
+            var r=new Reply("PRIVATE",(HttpStatusCode)status);
+            using var c=new HttpClient(r);
+            await Reject(()=>Qwen.SolveAsync(c,"sk-test",png,Language,"",default),"HTTP "+status);
+            Check(r.Hits==1,"no retries "+status);
+        }
+        await Reject(()=>Qwen.SolveAsync(http,"",png,Language,"",default),"missing key");
+        await Reject(()=>Qwen.SolveAsync(http,"sk-test",Array.Empty<byte>(),Language,"",default),"missing image");
+        await Reject(()=>Qwen.SolveAsync(http,"sk-test",png,"foo","",default),"unknown language");
+        Check(fake.Hits==1,"invalid input makes no requests");
+        using var cancel=new CancellationTokenSource();cancel.Cancel();
+        try{await Qwen.SolveAsync(http,"sk-test",png,Language,"",cancel.Token);throw new Exception("Cancellation ignored");}
+        catch(OperationCanceledException){Check(fake.Hits==1,"cancelled before network");}
+        using(var feed=new AnswerSession()){
+            var path=@"Local\CodePractice.Live3."+feed.Id;
+            Check(feed.Id.Length==32&&feed.Id.All(Uri.IsHexDigit),"unguessable session ID");
+            feed.Publish(0,0,result,true,true);
+            using var mm=System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(path,System.IO.MemoryMappedFiles.MemoryMappedFileRights.Read);
+            using var read=mm.CreateViewAccessor(0,0,System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read);
+            int stamp=read.ReadInt32(0);
+            Check(stamp>0&&stamp%2==0&&read.ReadInt32(4)==3&&read.ReadInt32(8)==0&&read.ReadInt32(12)==0
+                &&read.ReadInt32(16)==1&&read.ReadInt32(20)==1,"mapped seqlock and live flags");
+            byte[] buffer=new byte[16738];
+            read.ReadArray(24,buffer,0,buffer.Length);
+            var decoded=System.Text.Encoding.Unicode.GetString(buffer);
+            Check(decoded.StartsWith("def test():\n    return 42\0")&&decoded[8193..].StartsWith("返回答案。\0"),"bounded code and idea only");
+            feed.Publish(1,2,null,false,false);
+            read.ReadArray(24,buffer,0,buffer.Length);
+            Check(read.ReadInt32(0)>stamp&&read.ReadInt32(8)==1&&read.ReadInt32(12)==2&&
+                read.ReadInt32(16)==0&&read.ReadInt32(20)==0&&buffer.All(b=>b==0),"switch clears old payload");
+            feed.Dispose();
+            Check(read.ReadInt32(4)==0,"close invalidates other views");
+        }
+        using(var runs=new AnswerRuns()){
+            var old=runs.Begin();
+            var newer=runs.Begin();
+            Check(old.IsCancellationRequested&&!runs.Owns(old)&&runs.Owns(newer),"superseded response cannot replace new answer");
+            runs.Cancel();
+            Check(newer.IsCancellationRequested&&!runs.Owns(newer),"switching task invalidates response");
+        }
+        var display=new Rectangle(-1600,0,1600,900);
+        var pick=CaptureGeometry.Drag(display,new Point(-90,875),new Point(-1300,25));
+        Check(pick==new Rectangle(-1300,25,1210,850),"reverse drag on left monitor");
+        Check(CaptureGeometry.Drag(display,new Point(-1700,-2),new Point(15,940))==display,"selection constrained to source monitor");
+        Check(!CaptureGeometry.Allowed(new Rectangle(2,2,15,15))&&!CaptureGeometry.Allowed(new Rectangle(0,0,8000,8000)),
+            "skip accidental clicks and excessive image size");
+        var pin=new TargetArea((nint)17,42,144,display,pick);
+        Check(pin.Matches((nint)17,42,144,display,true),"same active window accepts second hotkey");
+        Check(!pin.Matches((nint)16,42,144,display,true)&&!pin.Matches((nint)17,43,144,display,true)&&
+              !pin.Matches((nint)17,42,96,display,true)&&!pin.Matches((nint)17,42,144,display,false)&&
+              !pin.Matches((nint)17,42,144,new Rectangle(-1590,0,1600,900),true),"no direct send after foreground, process, DPI, occlusion or placement changes");
+        Console.WriteLine("Offline checks: "+count);
+    }
+    static async Task<int> Main(string[] args){
+        if(args.Length==0){await Offline();return 0;}
+        if(args[0]=="--pad-session"){
+            using var feed=new AnswerSession();
+            feed.Publish(0,0,new Answer("def twice(n):\n    return n * 2","将输入乘以二。"),true,true,true);
+            var start=new System.Diagnostics.ProcessStartInfo(Path.GetFullPath(args[1])){UseShellExecute=false};
+            start.ArgumentList.Add("--check-feed");start.ArgumentList.Add("--session");start.ArgumentList.Add(feed.Id);
+            start.ArgumentList.Add(args.Contains("--installed")?"--installed":"--local");
+            using var process=System.Diagnostics.Process.Start(start)!;
+            async Task<bool> WaitMarker(string marker){
+                for(int i=0;i<220;i++){
+                    if(File.Exists(marker))return true;
+                    if(process.HasExited)return false;
+                    await Task.Delay(40);
+                }
+                return false;
+            }
+            if(await WaitMarker("received.live")){
+                feed.Publish(0,0,new Answer("def triple(n):\n    return n * 3","乘三。"),false,true);
+                if(await WaitMarker("switched.live"))feed.Dispose();
+            }
+            using var end=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await process.WaitForExitAsync(end.Token);
+            Console.WriteLine("pad-session exit="+process.ExitCode);
+            return process.ExitCode;
+        }
+        if(args[0]!="--cloud-card")return 2;
+        try{
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(65));
+            var clock=System.Diagnostics.Stopwatch.StartNew();
+            var result=await Qwen.SolveAsync(Qwen.Client,KeyVault.Read(),Card(),Language,"严格按题图中的函数签名，仅用两行实现函数。",timeout.Token);
+            string compact=string.Concat(result.Code.Where(ch=>!char.IsWhiteSpace(ch)));
+            bool correct=compact is "deftwice(n):returnn*2" or "deftwice(n):return2*n" or "deftwice(n):returnn+n" or "deftwice(n):returnn<<1";
+            Console.WriteLine($"Qwen4-Max card 860x240 | match={correct} | lines={result.Code.Split('\n').Length} | Chinese idea={result.Idea.Any(c=>c>=0x4e00&&c<=0x9fff)} | elapsed ms={clock.ElapsedMilliseconds}");
+            return correct?0:5;
+        }catch(AnswerError ex){Console.WriteLine(ex.Message);return 6;}
+         catch(Exception ex){Console.WriteLine(ex.GetType().Name+" "+ex.InnerException?.GetType().Name);return 7;}
+    }
+}

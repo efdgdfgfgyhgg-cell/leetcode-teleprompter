@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.png binary
+*.ico binary
+data/LICENSE.txt text eol=crlf
+data/NOTICE.md text eol=lf

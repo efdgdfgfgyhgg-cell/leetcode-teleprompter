@@ -1,0 +1,9 @@
+obj/
+bin/
+out/
+release/
+*.user
+.private/
+exercises/
+*.dpapi
+QwenKey*.exe

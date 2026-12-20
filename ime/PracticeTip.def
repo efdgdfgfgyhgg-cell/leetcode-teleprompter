@@ -1,0 +1,4 @@
+LIBRARY PracticeTip
+EXPORTS
+    DllGetClassObject
+    DllCanUnloadNow
