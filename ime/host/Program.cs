@@ -44,7 +44,7 @@ partial class Practice : Window {
     readonly bool test,profile;
     bool started,on=true,force=true,ready,followAtLaunch;
     int tick,index,language;
-    Answer? ActiveAnswer=>index<bank.Length?null:received[index-bank.Length].Solution;
+    Answer? ActiveAnswer=>index<bank.Length?null:received[index-bank.Length].PracticeSolution;
     int Id=>index<bank.Length?bank[index].id:0;
     string Code=>ActiveAnswer?.Code??bank[index].code[languages[language]];
     string Sample=>string.Join("\r\n",bank[0].code["python"].Split('\n').Take(4))+"\r\n            need = ta";
@@ -108,7 +108,7 @@ partial class Practice : Window {
             if(LocalKey(e)){e.Handled=true;return;}
             if(e.Key==Key.Enter&&editor.IsKeyboardFocused&&editor.CaretIndex==editor.Text.Length&&
                editor.SelectionLength==0&&Keyboard.Modifiers==ModifierKeys.None){
-                string prefix=Preview.Normalize(editor.Text)+"\n";
+                string prefix=Preview.Prefix(editor.Text+"\n",language==0);
                 if(Code.StartsWith(prefix,StringComparison.Ordinal)){
                     var next=Code.AsSpan(prefix.Length);
                     int indent=0;
@@ -246,7 +246,7 @@ partial class Practice : Window {
            editor.CaretIndex!=editor.Text.Length||editor.Text.Length>Qwen.MaxCode*2)HidePrompt();
         else {
             var client=editor.GetRectFromCharacterIndex(editor.CaretIndex);
-            var preview=Preview.For(Code,editor.Text,whole);
+            var preview=Preview.For(Code,editor.Text,whole,language==0);
             if(client.IsEmpty||client.Top<0||client.Left<0||preview==null)HidePrompt();
             else{
                 var expected=preview.Tail;

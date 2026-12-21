@@ -40,6 +40,18 @@ int main(){
     CHECK(!wcscmp(remainingRows(custom,1),L"    return n * 2"));
     auto row=match(custom,L"def twice(n):\r\n\tre",18);
     CHECK(row.state==Match&&row.line==2&&!wcscmp(row.tail,L"turn n * 2")&&!wcscmp(row.idea,L"乘二。"));
+    bool comment=false;
+    wchar_t optional[]=L"# a\r\ndef twice(n):  # b\r\n\t# c\r\n\tre";
+    auto count=pythonPrefix(optional,ARRAYSIZE(optional)-1,comment);
+    auto skipped=match(custom,optional,count);
+    CHECK(!comment&&skipped.state==Match&&skipped.line==2&&!wcscmp(skipped.tail,row.tail));
+    wchar_t literals[]=L"x = '#'\r\ny = \"\"\"\n# keep\n\"\"\" # omit";
+    count=pythonPrefix(literals,ARRAYSIZE(literals)-1,comment);
+    literals[count]=0;
+    CHECK(comment&&!wcscmp(literals,L"x = '#'\ny = \"\"\"\n# keep\n\"\"\""));
+    wchar_t invalid[]=L"def twice(x):\r\n# a\r\n    re";
+    count=pythonPrefix(invalid,ARRAYSIZE(invalid)-1,comment);
+    CHECK(!comment&&match(custom,invalid,count).state==Mismatch);
     wchar_t tag[33]={};
     CHECK(live::parseName(L"*LeetPractice-Live-a0b1a0b1a0b1a0b1a0b1a0b1a0b1a0b1.txt - Notepad",tag));
     CHECK(!live::parseName(L"LeetPractice-Live-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.txt - Notepad",tag));

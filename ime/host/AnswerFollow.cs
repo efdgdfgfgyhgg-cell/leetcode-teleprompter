@@ -4,10 +4,15 @@ using System.Linq;
 // Match only the text immediately preceding the caret. Return reference text, never editor text.
 sealed record FollowMatch(int Row,string Text) {
     internal const int Limit=768;
-    internal static FollowMatch? Find(string code,string before,bool whole){
+    internal static FollowMatch? Find(string code,string before,bool whole,bool python=false){
         if(before.Length>Limit)return null;
         var rows=code.Split('\n');
-        var typed=Preview.Normalize(before).Split('\n');
+        var prefix=Preview.Normalize(before);
+        if(python){
+            prefix=PythonComments.Strip(prefix,out bool inComment);
+            if(inComment)return null;
+        }
+        var typed=prefix.Split('\n');
         string line=typed[^1];
         int best=-1,score=-1;
         bool tie=false;

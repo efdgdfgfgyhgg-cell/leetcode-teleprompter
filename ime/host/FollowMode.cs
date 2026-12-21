@@ -85,14 +85,14 @@ partial class Practice {
         if(reading)return;
         int ticket=generation;
         var code=Code;
-        bool multiple=whole;
+        bool multiple=whole,python=language==0;
         long startedAt=Environment.TickCount64;
         reading=true;
         try{
             var geometry=tracker;
             var app=client;
             var hint=await Task.Run(()=>{
-                var found=CaretReader.Read(window,code,multiple,app);
+                var found=CaretReader.Read(window,code,multiple,app,python:python);
                 if(found!=null||geometry==null)return found;
                 if(app=="飞书"){
                     var field=System.Windows.Automation.AutomationElement.FocusedElement;

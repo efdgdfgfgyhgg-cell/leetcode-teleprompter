@@ -15,9 +15,17 @@ sealed class AnswerError(string message,bool needsSolution=false):Exception(mess
 }
 sealed record Preview(string Tail,string More,int Line) {
     internal static string Normalize(string text)=>text.Replace("\r\n","\n").Replace('\r','\n').Replace("\t","    ");
-    public static Preview? For(string code,string typed,bool whole) {
+    internal static string Prefix(string text,bool python){
+        var normalized=Normalize(text);
+        return python?PythonComments.Strip(normalized,out _):normalized;
+    }
+    public static Preview? For(string code,string typed,bool whole,bool python=false) {
         if(typed.Length>Qwen.MaxCode*2)return null;
         var prefix=Normalize(typed);
+        if(python){
+            prefix=PythonComments.Strip(prefix,out bool inComment);
+            if(inComment)return null;
+        }
         if(prefix.Length>=code.Length||!code.StartsWith(prefix,StringComparison.Ordinal))return null;
         int nl=code.IndexOf('\n',prefix.Length);
         var first=nl<0?code[prefix.Length..]:code[prefix.Length..nl];

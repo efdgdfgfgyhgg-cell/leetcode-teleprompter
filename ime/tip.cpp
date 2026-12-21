@@ -212,7 +212,10 @@ public:
         ULONG used=0;
         hr=before->GetText(cookie,0,text,limit,&used);
         if(SUCCEEDED(hr)&&used<limit&&token==epoch&&current==this&&permitted()){
-            state.hint=match(*lesson,text,used);
+            bool inComment=false;
+            if(!wcscmp(lesson->language,L"python")&&wmemchr(text,L'#',used))
+                used=pythonPrefix(text,used,inComment);
+            state.hint=inComment?Hint{Paused,1,{},{}}:match(*lesson,text,used);
             state.caret=bounds;state.last=hr;++state.changes;
         }else clear(Failed,hr);
         SecureZeroMemory(text,sizeof(text));

@@ -11,6 +11,7 @@
   <ItemGroup>
     <Compile Include="../host/Hotkeys.cs"/>
     <Compile Include="../host/Answer.cs"/>
+    <Compile Include="../host/AnswerComments.cs"/>
     <Compile Include="../host/AnswerParsing.cs"/>
     <Compile Include="../host/AnswerFollow.cs"/>
     <Compile Include="../host/AnswerRegion.cs"/>

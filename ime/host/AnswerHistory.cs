@@ -10,7 +10,12 @@ sealed record SavedAnswer(Guid Id,DateTimeOffset Created,string Title,int Langua
         var now=DateTimeOffset.Now;
         return new(Guid.NewGuid(),now,$"拍题 {now:MM-dd HH:mm:ss}",language,answer,"");
     }
-    public string Progress=>Draft.Length==0?"未开始":Preview.Normalize(Draft)==Solution.Code?"已完成":"练习中";
+    internal Answer PracticeSolution {get;}=Language==0&&Solution is {Code.Length:>0 and <=Qwen.MaxCode}
+        ?PythonComments.Practice(Solution):Solution!;
+    internal bool Completed=>Language==0
+        ?Preview.Prefix(Draft,true).TrimEnd('\n')==PracticeSolution.Code
+        :Preview.Normalize(Draft)==Solution.Code;
+    public string Progress=>Draft.Length==0?"未开始":Completed?"已完成":"练习中";
     public bool Valid()=>Id!=Guid.Empty&&Language is >=0 and <5&&Draft!=null&&
         !string.IsNullOrWhiteSpace(Title)&&Title.Length<=48&&!Title.Any(char.IsControl)&&
         Solution is {Code.Length:>0 and <=Qwen.MaxCode,Idea.Length:>0 and <=Qwen.MaxIdea}&&

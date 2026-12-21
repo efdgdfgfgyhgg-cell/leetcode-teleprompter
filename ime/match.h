@@ -35,6 +35,43 @@ inline const wchar_t* remainingRows(const Lesson& item,int line){
     return next;
 }
 
+// The host publishes a comment-free Python practice copy. Apply the same
+// projection in place to the temporary TSF prefix, never to the document.
+inline unsigned pythonPrefix(wchar_t *text,unsigned n,bool& inComment){
+    unsigned out=0,start=0;
+    wchar_t quote=0;
+    bool triple=false;
+    inComment=false;
+    for(unsigned i=0;i<n;++i){
+        wchar_t c=text[i];
+        if(c==L'\r'||c==L'\n'){
+            if(c==L'\r'&&i+1<n&&text[i+1]==L'\n')++i;
+            text[out++]=L'\n';start=out;
+            continue;
+        }
+        if(!quote&&c==L'#'){
+            while(out>start&&(text[out-1]==L' '||text[out-1]==L'\t'))--out;
+            while(i<n&&text[i]!=L'\r'&&text[i]!=L'\n')++i;
+            if(i==n){inComment=true;break;}
+            if(text[i]==L'\r'&&i+1<n&&text[i+1]==L'\n')++i;
+            if(out>start)text[out++]=L'\n';
+            start=out;
+            continue;
+        }
+        text[out++]=c;
+        if(quote&&c==L'\\'&&i+1<n&&text[i+1]!=L'\r'&&text[i+1]!=L'\n'){
+            text[out++]=text[++i];continue;
+        }
+        if(c!=L'\''&&c!=L'"')continue;
+        bool three=i+2<n&&text[i+1]==c&&text[i+2]==c;
+        if(!quote){quote=c;triple=three;}
+        else if(quote==c&&(!triple||three))quote=0;
+        else continue;
+        if(triple){text[out++]=c;text[out++]=c;i+=2;}
+    }
+    return out;
+}
+
 // No document text is retained. Both static and transient lessons are read-only.
 inline Hint match(const Lesson& lesson,const wchar_t *input,unsigned n) {
     Hint h{Mismatch,1,{},{}};

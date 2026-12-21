@@ -69,7 +69,30 @@ static class Checks {
             if(Directory.Exists(path))Directory.Delete(path,true);
         }
     }
+    static void CommentChecks(){
+        const string original="# title\ndef f():  # header\n    # one\n    # two\n    return '#ok'  # result";
+        const string code="def f():\n    return '#ok'";
+        var item=SavedAnswer.Create(0,new Answer(original,"返回字符串。"));
+        Check(item.PracticeSolution.Code==code&&item.Solution.Code==original,"Python comments optional without changing saved code");
+        Check(Preview.For(item.PracticeSolution.Code,"",true,true) is {Tail:"def f():",More:"    return '#ok'"},"skip leading and consecutive comments");
+        foreach(var prefix in new[]{"def f():\n","# title\r\ndef f():  # header\r\n\t# one\r\n","def f():\r    # two\r"}){
+            Check(Preview.Prefix(prefix,true)=="def f():\n","indentation reference skips optional comment");
+            Check(Preview.For(code,prefix+"\tr",false,true)?.Tail=="eturn '#ok'","practice accepts comment or omission");
+            Check(FollowMatch.Find(code,prefix,true,true)?.Text=="    return '#ok'","caret shows next code after Enter");
+            Check(FollowMatch.Find(code,prefix+"    r",false,true)?.Text=="eturn '#ok'","caret keeps first character after comment");
+            Check((item with {Draft=prefix+"    return '#ok'"}).Progress=="已完成","optional comment completion");
+        }
+        Check((item with {Draft=original}).Progress=="已完成"&&(item with {Draft=code}).Completed,"full and abbreviated answers complete");
+        Check(Preview.For(code,"def f():\n    # partial",false,true)==null,"do not place executable text inside a comment");
+        Check(Preview.For(code,"def g(): # changed\n",false,true)==null,"wrong code still rejected before comment");
+        Check(Preview.For(code,"def f():\n    return '#x",false,true)==null,"hash inside a string remains required");
+        string literals="x = \"a\\\"#b\"\ny = '''\n# literal\n'''";
+        Check(Preview.Prefix(literals+"  # end",true)==literals,"quoted, escaped and multiline hashes preserved");
+        var cpp=SavedAnswer.Create(2,new Answer("#include <vector>\nint test() { return 1; }","test"));
+        Check(cpp.PracticeSolution==cpp.Solution&&Preview.Prefix("#include",false)=="#include","preprocessor directives untouched");
+    }
     static async Task Offline(){
+        CommentChecks();
         var png=Card();
         var fake=new Reply(Valid);
         using var http=new HttpClient(fake);

@@ -66,7 +66,7 @@ static class CaretReader {
         return c.Contains(" editor-kit-container ")||c.Contains(" innerdocbody ")||c.Contains(" ProseMirror ")||
             c.Contains(" lark-editor ")||c.Contains(" zone-container ");
     }
-    internal static CaretHint? Read(nint window,string code,bool whole,string client="",bool geometryOnly=false){
+    internal static CaretHint? Read(nint window,string code,bool whole,string client="",bool geometryOnly=false,bool python=false){
         if(window==0||window!=TargetArea.GetForegroundWindow())return null;
         GetWindowThreadProcessId(window,out int pid);
         if(pid<=0||pid==Environment.ProcessId)return null;
@@ -97,7 +97,7 @@ static class CaretReader {
         var prefix=caret.Clone();
         prefix.MoveEndpointByUnit(TextPatternRangeEndpoint.Start,TextUnit.Character,-FollowMatch.Limit);
         if(!field.Current.HasKeyboardFocus||field.Current.IsPassword||!Current(window,box))return null;
-        var match=FollowMatch.Find(code,prefix.GetText(FollowMatch.Limit+1),whole);
+        var match=FollowMatch.Find(code,prefix.GetText(FollowMatch.Limit+1),whole,python);
         return match==null||!field.Current.HasKeyboardFocus?null:new CaretHint(box,match);
     }
 }

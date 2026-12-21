@@ -38,7 +38,7 @@ partial class Practice {
         received[i]=entry;
         dirty.Add(i);
         saveDelay.Stop();
-        if(Preview.Normalize(entry.Draft)==entry.Solution.Code)FlushHistory();
+        if(entry.Completed)FlushHistory();
         else saveDelay.Start();
     }
     void FlushHistory(){

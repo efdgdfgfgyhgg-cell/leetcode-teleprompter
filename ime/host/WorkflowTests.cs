@@ -29,6 +29,15 @@ partial class Practice {
         report.Add("return-after-settings",Refresh(),editor.IsKeyboardFocused&&IsActive);
     }
     async Task TestProtectedHints(Report report){
+        // Keep unrelated floating windows out of the pixel comparisons.
+        bool wasTopmost=Topmost;
+        var brush=editor.CaretBrush;
+        Topmost=true;
+        editor.CaretBrush=Brushes.Transparent; // Exclude blink timing from the pixel test.
+        try{await CheckProtectedPixels(report);}
+        finally{editor.CaretBrush=brush;Topmost=wasTopmost;}
+    }
+    async Task CheckProtectedPixels(Report report){
         question.SelectedIndex=0;lang.SelectedIndex=0;Set("cl");
         if(!whole)ToggleWhole();
         if(on)Toggle();
@@ -65,12 +74,21 @@ partial class Practice {
         Left+=11;Top+=7;await Task.Delay(300);
         var moved=Distance();
         var afterMove=Pixels();
-        int movedDelta=Delta(afterMove),movedOutside=OutsideCaret(afterMove);
-        report.Add("private-move",Refresh(),moved<=3&&movedOutside==0&&movedDelta<90,moved);
+        var movedState=Refresh();
+        bool movedVisible=privateWindow?.IsVisible==true&&rest.Text.Contains("def twoSum");
         ToggleWhole();await Task.Delay(230);
         var singlePixels=Pixels();
+        var singleState=Refresh();
+        bool singleVisible=tail.Text=="ass Solution:"&&rest.Text==""&&editor.Text=="cl";
+        // Compare against the same screen coordinates. A fixed desktop overlay
+        // or different pixel rounding after the move must not count as a hint.
+        Toggle();await Task.Delay(280);
+        baseline=Pixels();
+        Toggle();await Task.Delay(280);
+        int movedDelta=Delta(afterMove),movedOutside=OutsideCaret(afterMove);
+        report.Add("private-move",movedState,movedVisible&&moved<=3&&movedOutside==0&&movedDelta<90,moved);
         int lineDelta=Delta(singlePixels),lineOutside=OutsideCaret(singlePixels);
-        report.Add("private-line",Refresh(),tail.Text=="ass Solution:"&&rest.Text==""&&lineOutside==0&&lineDelta<90&&editor.Text=="cl");
+        report.Add("private-line",singleState,singleVisible&&lineOutside==0&&lineDelta<90);
         var other=new Window{Owner=this,Width=200,Height=100,Title="临时失焦测试"};
         other.Show();other.Activate();await Task.Delay(220);
         report.Add("private-blur",Refresh(),tail.Text==""&&idea.Text=="");
@@ -137,7 +155,7 @@ partial class Practice {
     sealed class SampleThenCode:System.Net.Http.HttpMessageHandler {
         internal int Calls;
         protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request,System.Threading.CancellationToken token){
-            var content=++Calls==1?"""[{"n":2,"expected_output":4}]""":"def twice(n):\n    return n * 2";
+            var content=++Calls==1?"""[{"n":2,"expected_output":4}]""":"def twice(n):  # number\n    # double it\n    return n * 2";
             var body=System.Text.Json.JsonSerializer.Serialize(new{choices=new[]{new{finish_reason="stop",message=new{content}}}});
             return Task.FromResult(new System.Net.Http.HttpResponseMessage{Content=new System.Net.Http.StringContent(body)});
         }
@@ -150,6 +168,19 @@ partial class Practice {
         public async Task<Answer> Solve(byte[] png,string language,string prompt,System.Threading.CancellationToken token){
             Count++;
             Exact&=original.AsSpan().SequenceEqual(png)&&language=="python"&&prompt.Length>0;
+            if(!Exact){
+                using var a=new MemoryStream(original);
+                using var b=new MemoryStream(png);
+                using var expected=new System.Drawing.Bitmap(a);
+                using var actual=new System.Drawing.Bitmap(b);
+                int n=0,left=actual.Width,top=actual.Height,right=0,bottom=0;
+                for(int y=0;y<Math.Min(actual.Height,expected.Height);y++)
+                    for(int x=0;x<Math.Min(actual.Width,expected.Width);x++)
+                        if(actual.GetPixel(x,y)!=expected.GetPixel(x,y)){
+                            n++;left=Math.Min(x,left);right=Math.Max(x,right);top=Math.Min(y,top);bottom=Math.Max(y,bottom);
+                        }
+                File.WriteAllText("pixel-check.txt",$"matches {original.AsSpan().SequenceEqual(png)}, python {language=="python"}, prompt {prompt.Length>0}, size {actual.Size} differences {n} bounds {left},{top} to {right},{bottom}");
+            }
             if(online){
                 if(!Exact||Count!=1)throw new AnswerError("测试选区不匹配，已取消。");
                 // Even in the explicit cloud test, only transmit the generated fixture.
@@ -170,8 +201,9 @@ partial class Practice {
         var screen=System.Windows.Forms.Screen.FromPoint(pointer).WorkingArea;
         w.StartPosition=System.Windows.Forms.FormStartPosition.Manual;
         // Avoid overlapping mouse highlights during pixel comparisons.
-        int y=pointer.Y<screen.Top+screen.Height/2?screen.Bottom-card.Height-36:screen.Top+36;
-        w.Location=new System.Drawing.Point(screen.Left+(screen.Width-card.Width)/2,y);
+        int inset=Math.Max(0,(screen.Height-2*card.Height)/4);
+        int y=pointer.Y<screen.Top+screen.Height/2?screen.Bottom-card.Height-inset:screen.Top+inset;
+        w.Location=new System.Drawing.Point(screen.Left+36,y);
         var previous=service;
         var fixedQuestion=new FixedQuestion(CaptureGeometry.Png(card),captureOnly&&cloudCard);
         service=fixedQuestion;
@@ -190,13 +222,17 @@ partial class Practice {
                 // Restore its position before the selection is captured.
                 var pos=System.Windows.Forms.Cursor.Position;
                 w.Cursor=expected;
-                w.Location=new System.Drawing.Point(pos.X-card.Width/2,pos.Y-card.Height/2);
+                // Keep the fixture on the same DPI even near a monitor boundary.
+                var bounds=System.Windows.Forms.Screen.FromPoint(pos).Bounds;
+                w.Location=new System.Drawing.Point(
+                    Math.Clamp(pos.X-card.Width/2,bounds.Left,Math.Max(bounds.Left,bounds.Right-card.Width)),
+                    Math.Clamp(pos.Y-card.Height/2,bounds.Top,Math.Max(bounds.Top,bounds.Bottom-card.Height)));
                 w.Activate();w.Refresh();await Task.Delay(180);
                 System.Windows.Forms.Cursor.Current=expected;
                 bool original=RegionPicker.PointerHandle()==expected.Handle;
                 var pending=CaptureQuestion(true);
                 w.Location=region.Location;
-                w.Refresh();
+                w.Refresh();DwmFlush();
                 await pending;
                 report.Add(cancel?"source-arrow":"source-ibeam",Refresh(),original);
             }
@@ -234,12 +270,20 @@ partial class Practice {
             report.Add("picker-original-ibeam",Refresh(),beam);
             report.Add("picker-original-during-drag",Refresh(),drag);
             report.Add("exact-auto-send-once",Refresh(),!preview&&fixedQuestion.Count==1&&fixedQuestion.Exact);
+            if(preview||fixedQuestion.Count!=1)File.AppendAllText("pixel-check.txt",$" preview={preview} count={fixedQuestion.Count}");
             report.Add("no-focus-steal",Refresh(),!IsActive&&WindowState==WindowState.Minimized&&TargetArea.GetForegroundWindow()==w.Handle);
             var compact=string.Concat(Code.Where(c=>!char.IsWhiteSpace(c)));
             bool expected=compact is "deftwice(n):returnn*2" or "deftwice(n):return2*n" or "deftwice(n):returnn+n" or "deftwice(n):returnn<<1";
             report.Add("auto-load-answer",Refresh(),received.Count==count+1&&expected&&ActiveAnswer?.Idea.Any(c=>c>=0x4e00&&c<=0x9fff)==true);
             if(!cloudCard)report.Add("auto-recover-examples",Refresh(),fixedQuestion.Stub.Calls==2&&expected);
             report.Add("auto-follow-answer",Refresh(),expected&&FollowMatch.Find(Code,"def tw",false)?.Text=="ice(n):");
+            if(!cloudCard&&expected){
+                report.Add("captured-comments-kept",Refresh(),received[^1].Solution.Code.Contains("# double it")&&!Code.Contains('#'));
+                foreach(string input in new[]{"def twice(n):\n","def twice(n):  # number\n    # double it\n"}){
+                    var hint=FollowMatch.Find(Code,input+"    r",false,true);
+                    report.Add(input.Contains('#')?"follow-typed-comment":"follow-skipped-comment",Refresh(),hint?.Text=="eturn n * 2");
+                }
+            }
             if(!expected)File.WriteAllText("capture-status.txt",cloudNote.Text);
         }finally{
             drive.Stop();w.Close();service=previous;
@@ -303,7 +347,7 @@ partial class Practice {
         ToggleWhole();
         await AssertView("whole-local",prior,"rget - num",
             string.Join('\n',bank[0].code["python"].Split('\n').Skip(5)),"# "+bank[0].steps[4],true);
-        var answer=new Answer("def twice(n):\n    return n * 2","将输入乘以二。");
+        var answer=new Answer("def twice(n):\n    # double it\n    return n * 2","将输入乘以二。");
         AcceptAnswer(answer,0);
         await AssertView("whole-new","",answer.Code.Split('\n')[0],"    return n * 2","# 将输入乘以二。");
         Set("def tw");
@@ -314,6 +358,8 @@ partial class Practice {
         await AssertView("whole-boundary","def twice(n):","","    return n * 2","# 将输入乘以二。");
         Set("def twice(n):\r\n    ret");
         await AssertView("whole-next","def twice(n):\r\n    ret","urn n * 2","","# 将输入乘以二。");
+        Set("def twice(n):\r\n    # double it\r\n    ret");
+        await AssertView("whole-next-comment","def twice(n):\r\n    # double it\r\n    ret","urn n * 2","","# 将输入乘以二。");
         Set("def twiX");await Task.Delay(200);
         report.Add("custom-wrong",Refresh(),rest.Text==""&&tail.Text==""&&idea.Text==""&&editor.Text=="def twiX");
         Set("def tw");editor.Select(2,2);await Task.Delay(180);
@@ -330,6 +376,7 @@ partial class Practice {
         var many=string.Join("\n",Enumerable.Repeat("    answer = answer + 1",126))+"\n    return answer";
         AcceptAnswer(new Answer("def count(answer):\n"+many,"重复累加。"),0);
         await Task.Delay(260);
+        Refresh();UpdateLayout();
         report.Add("long-answer-scroll",Refresh(),rest.Text==many&&scroll.ScrollableHeight>1200&&editor.Text.Length==0);
         Set("def count(answer):\r\n"+string.Join("\r\n",Enumerable.Repeat("    answer = answer + 1",126))+"\r\n    ret");
         await Task.Delay(420);
