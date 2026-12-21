@@ -1,20 +1,39 @@
 using System;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-// A live translucent selector. It holds no screenshot. Pixels are acquired
-// only from the final physical region after this window has been dismissed.
+// Only acquire the final rectangle, at mouse-up, while the verified capture
+// exclusion is still in effect. No time gap for a new foreground window.
 sealed class RegionPicker:Form {
+    [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(nint window,uint affinity);
+    [DllImport("user32.dll")] static extern bool GetWindowDisplayAffinity(nint window,out uint affinity);
+    internal bool Protected=>IsHandleCreated&&GetWindowDisplayAffinity(Handle,out uint flag)&&flag==0x11;
+    internal byte[]? ImageBytes;
+    internal string? Failure;
+    readonly bool acquire;
     readonly Rectangle desktop;
     Point? anchor;
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Rectangle Selected {get;private set;}
-    public RegionPicker(Rectangle monitor){
+    public RegionPicker(Rectangle monitor,bool acquire=false){
+        this.acquire=acquire;
         desktop=monitor;Text="框选题面";
         FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;
         AutoScaleMode=AutoScaleMode.None;StartPosition=FormStartPosition.Manual;Bounds=monitor;
         BackColor=Color.FromArgb(15,24,43);Opacity=.42;TransparencyKey=Color.Fuchsia;
         DoubleBuffered=true;Cursor=Cursors.Cross;KeyPreview=true;
+    }
+    protected override void OnHandleCreated(EventArgs e){
+        base.OnHandleCreated(e);
+        if(OperatingSystem.IsWindowsVersionAtLeast(10,0,19041))SetWindowDisplayAffinity(Handle,0x11);
+    }
+    protected override void SetVisibleCore(bool visible){
+        if(visible){
+            _=Handle;
+            if(!Protected)throw new AnswerError("无法确认框选保护，已停止截图。");
+        }
+        base.SetVisibleCore(visible);
     }
     protected override void OnShown(EventArgs e){Bounds=desktop;Activate();base.OnShown(e);}
     protected override void OnPaint(PaintEventArgs e){
@@ -25,7 +44,8 @@ sealed class RegionPicker:Form {
             using var pen=new Pen(Color.LightSkyBlue,3);
             e.Graphics.DrawRectangle(pen,local);
         }
-        string tip=anchor.HasValue?$"{Selected.Width} × {Selected.Height}     松开预览     Esc 取消":"拖动框选题目     ·     Esc 或右键取消";
+        if(!Protected)return;
+        string tip=anchor.HasValue?$"{Selected.Width} × {Selected.Height}     松开即发给千问     Esc 取消":"框选题目，松开即发给千问     ·     Esc 或右键取消";
         using var font=new Font("Microsoft YaHei UI",14,FontStyle.Bold,GraphicsUnit.Point);
         var size=e.Graphics.MeasureString(tip,font);
         var textBox=new RectangleF((ClientSize.Width-size.Width)/2-15,24,size.Width+30,size.Height+20);
@@ -38,7 +58,22 @@ sealed class RegionPicker:Form {
         Selected=CaptureGeometry.Drag(desktop,anchor.Value,screen);
         anchor=null;Capture=false;
         if(!CaptureGeometry.Allowed(Selected)){Selected=Rectangle.Empty;Invalidate();return;}
+        if(acquire){
+            try{
+                if(!Protected||TargetArea.GetForegroundWindow()!=Handle)throw new AnswerError("框选保护或焦点已变化，没有发送图片。");
+                using var image=CaptureGeometry.Grab(Selected);
+                if(!Protected||TargetArea.GetForegroundWindow()!=Handle)throw new AnswerError("截图期间窗口发生变化，没有发送图片。");
+                ImageBytes=CaptureGeometry.Png(image);
+            }catch(Exception e){
+                Failure=e is AnswerError?e.Message:"未能读取选区，没有发送图片。";
+                CancelSelection();return;
+            }
+        }
         DialogResult=DialogResult.OK;
+    }
+    protected override void Dispose(bool disposing){
+        if(disposing&&ImageBytes!=null){Array.Clear(ImageBytes);ImageBytes=null;}
+        base.Dispose(disposing);
     }
     internal void CancelSelection(){anchor=null;Capture=false;Selected=Rectangle.Empty;DialogResult=DialogResult.Cancel;}
     protected override void OnMouseDown(MouseEventArgs e){

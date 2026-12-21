@@ -20,7 +20,7 @@ partial class Practice {
         question.IsDropDownOpen=true;await Task.Delay(160);
         report.Add("lesson-menu",Refresh(),question.IsDropDownOpen&&question.Items.Count>=100&&tail.Text=="");
         question.IsDropDownOpen=false;editor.Focus();await Task.Delay(160);
-        var settings=new CloudDialog(this,null,extraPrompt,"Python",false,false,()=>{});
+        var settings=new CloudDialog(this,extraPrompt,()=>{},_=>{});
         var dismissed=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(250)};
         dismissed.Tick+=(_,_)=>{dismissed.Stop();settings.DialogResult=false;};
         dismissed.Start();
@@ -82,7 +82,7 @@ partial class Practice {
         protect.IsChecked=false;await Task.Delay(270);
         report.Add("public-again",Refresh(),Delta(Pixels())>150&&tail.Text=="ass Solution:");
     }
-    bool cloudCard;
+    bool cloudCard,captureOnly;
     async Task TestOwnCard(Report report){
         using var sample=TestCard.Draw();
         var initial=CaptureGeometry.Png(sample);
@@ -109,13 +109,7 @@ partial class Practice {
         }
         Activate();editor.Focus();await Task.Delay(210);
         if(!identical)return;
-        var modal=new CloudDialog(this,initial,extraPrompt,"Python",true,false,()=>{});
-        var dismissed=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(420)};
-        dismissed.Tick+=(_,_)=>{dismissed.Stop();modal.DialogResult=false;};
-        dismissed.Start();
         var currentCount=received.Count;
-        var accept=modal.ShowDialog();editor.Focus();await Task.Delay(220);
-        report.Add("cancel-before-send",Refresh(),accept==false&&!modal.Keep&&received.Count==currentCount&&editor.IsKeyboardFocused);
         if(!cloudCard)return;
         // Only ever transmit the locally generated, fixed card, never a desktop buffer.
         extraPrompt="严格按题图中的函数签名，仅用两行实现函数。";
@@ -140,13 +134,18 @@ partial class Practice {
         report.Add("api-line-no-refetch",Refresh(),received.Count==currentCount+1&&rest.Text==""&&tail.Text.StartsWith("ice("));
         SnapshotPractice("card-line");
     }
-    sealed class FixedQuestion(byte[] original):IQuestionService {
+    sealed class FixedQuestion(byte[] original,bool online):IQuestionService {
         public bool Configured=>true;
         internal int Count;
         internal bool Exact=true;
         public Task<Answer> Solve(byte[] png,string language,string prompt,System.Threading.CancellationToken token){
             Count++;
             Exact&=original.AsSpan().SequenceEqual(png)&&language=="python"&&prompt.Length>0;
+            if(online){
+                if(!Exact||Count!=1)throw new AnswerError("测试选区不匹配，已取消。");
+                // Even in the explicit cloud test, only transmit the generated fixture.
+                return new BeijingService().Solve(original,language,prompt,token);
+            }
             return Task.FromResult(new Answer("def twice(n):\n    return n * 2","将输入乘以二。"));
         }
     }
@@ -157,52 +156,50 @@ partial class Practice {
             FormBorderStyle=System.Windows.Forms.FormBorderStyle.None,ShowInTaskbar=false,
             AutoScaleMode=System.Windows.Forms.AutoScaleMode.None,ClientSize=card.Size,
             BackgroundImage=card,BackgroundImageLayout=System.Windows.Forms.ImageLayout.None};
+        var pointer=System.Windows.Forms.Cursor.Position;
+        var screen=System.Windows.Forms.Screen.FromPoint(pointer).WorkingArea;
+        w.StartPosition=System.Windows.Forms.FormStartPosition.Manual;
+        // Avoid overlapping mouse highlights during pixel comparisons.
+        int y=pointer.Y<screen.Top+screen.Height/2?screen.Bottom-card.Height-36:screen.Top+36;
+        w.Location=new System.Drawing.Point(screen.Left+(screen.Width-card.Width)/2,y);
         var previous=service;
-        var fixedQuestion=new FixedQuestion(CaptureGeometry.Png(card));
+        var fixedQuestion=new FixedQuestion(CaptureGeometry.Png(card),captureOnly&&cloudCard);
         service=fixedQuestion;
-        var drive=new System.Windows.Forms.Timer{Interval=100};
+        using var drive=new System.Windows.Forms.Timer{Interval=135};
         try{
             protect.IsChecked=true;
-            w.Show();w.Activate();w.Refresh();await Task.Delay(240);
+            w.Show();w.Activate();w.Refresh();await Task.Delay(350);
             var region=w.RectangleToScreen(w.ClientRectangle);
-            bool sawPreview=false,bindAllowed=false;
-            var time=System.Diagnostics.Stopwatch.StartNew();
+            int count=received.Count;
+            bool cancel=true,safe=false,preview=false;
+            int ticks=0;
             drive.Tick+=(_,_)=>{
+                var modal=Application.Current.Windows.OfType<CloudDialog>().FirstOrDefault(d=>d.IsVisible);
+                if(modal!=null){preview=true;modal.DialogResult=false;return;}
                 var picker=System.Windows.Forms.Application.OpenForms.OfType<RegionPicker>().FirstOrDefault();
-                if(picker!=null&&picker.Visible){
-                    if(time.ElapsedMilliseconds>5000||!picker.Bounds.Contains(region)){picker.CancelSelection();return;}
-                    picker.BeginSelection(region.Location);picker.FinishSelection(new System.Drawing.Point(region.Right,region.Bottom));return;
-                }
-                var dialog=Application.Current.Windows.OfType<CloudDialog>().FirstOrDefault(d=>d.IsVisible);
-                if(dialog!=null){
-                    sawPreview=true;
-                    var root=(DockPanel)dialog.Content;
-                    var check=root.Children.OfType<StackPanel>().SelectMany(p=>p.Children.OfType<CheckBox>()).Single();
-                    bindAllowed=check.IsEnabled;
-                    check.IsChecked=true;
-                    dialog.DialogResult=true;
-                }
+                if(picker==null||!picker.Visible)return;
+                if(cancel||!picker.Bounds.Contains(region)){picker.CancelSelection();return;}
+                if(++ticks==1){picker.BeginSelection(region.Location);return;}
+                safe=picker.Protected&&!picker.ShowInTaskbar;
+                picker.FinishSelection(new System.Drawing.Point(region.Right,region.Bottom));
             };
             drive.Start();
             await CaptureQuestion(true);
+            report.Add("cancel-no-upload",Refresh(),fixedQuestion.Count==0&&received.Count==count);
+            cancel=false;
+            w.Activate();w.Refresh();await Task.Delay(350);
+            await CaptureQuestion(true);
             drive.Stop();
-            await Task.Delay(300);
-            report.Add("manual-preview",Refresh(),sawPreview&&fixedQuestion.Count==1&&fixedQuestion.Exact);
-            report.Add("manual-bind",Refresh(),bindAllowed&&pinned!=null);
-            report.Add("capture-return-input",Refresh(),IsVisible&&editor.IsKeyboardFocused&&editor.Text==""&&tail.Text=="def twice(n):"&&privateReady);
-            if(pinned!=null){
-                w.Activate();w.BringToFront();w.Refresh();await Task.Delay(220);
-                await CaptureQuestion(true);
-                report.Add("same-window-one-press",Refresh(),fixedQuestion.Count==2&&fixedQuestion.Exact&&pinned!=null);
-                if(pinned!=null){
-                    w.Left+=9;await Task.Delay(110);
-                    await CaptureQuestion(true);
-                    report.Add("other-region-no-upload",Refresh(),pinned==null&&fixedQuestion.Count==2);
-                }
-            }
+            await Task.Delay(240);
+            report.Add("picker-protected",Refresh(),safe);
+            report.Add("exact-auto-send-once",Refresh(),!preview&&fixedQuestion.Count==1&&fixedQuestion.Exact);
+            report.Add("no-focus-steal",Refresh(),!IsActive&&WindowState==WindowState.Minimized&&TargetArea.GetForegroundWindow()==w.Handle);
+            var compact=string.Concat(Code.Where(c=>!char.IsWhiteSpace(c)));
+            bool expected=compact is "deftwice(n):returnn*2" or "deftwice(n):return2*n" or "deftwice(n):returnn+n" or "deftwice(n):returnn<<1";
+            report.Add("auto-load-answer",Refresh(),received.Count==count+1&&expected&&ActiveAnswer?.Idea.Any(c=>c>=0x4e00&&c<=0x9fff)==true);
+            if(!expected)File.WriteAllText("capture-status.txt",cloudNote.Text);
         }finally{
-            drive.Stop();drive.Dispose();w.Close();
-            pinned=null;service=previous;RestoreForReview();protect.IsChecked=false;
+            drive.Stop();w.Close();service=previous;
         }
     }
     async Task TestCapture(Report report) {

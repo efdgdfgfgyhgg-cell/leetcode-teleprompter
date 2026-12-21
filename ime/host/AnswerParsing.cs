@@ -16,7 +16,7 @@ static partial class Qwen {
     static string TextValue(JsonElement element)=>element.ValueKind==JsonValueKind.String?element.GetString()??"":"";
     // Only the final assistant content can become a practice answer. Never use
     // reasoning_content, raw HTTP bodies, tool calls or error details as a fallback.
-    internal static Answer Parse(string raw){
+    internal static Answer Parse(string raw,string? language=null){
         if(raw.Length>256*1024)throw new AnswerError("千问返回内容过长。");
         try{
             using var doc=JsonDocument.Parse(raw.TrimStart('\uFEFF'),ResponseOptions);
@@ -35,7 +35,10 @@ static partial class Qwen {
             var content=Field(Field(choice,"message"),"content");
             string text=TextValue(content);
             if(content.ValueKind==JsonValueKind.Object)text=content.GetRawText();
-            if(content.ValueKind==JsonValueKind.Array){
+            if(content.ValueKind==JsonValueKind.Array&&content.GetArrayLength()>0&&
+               content.EnumerateArray().All(IsSolution)){
+                text=content.GetRawText();
+            }else if(content.ValueKind==JsonValueKind.Array){
                 var parts=new StringBuilder();
                 foreach(var part in content.EnumerateArray()){
                     var kind=TextValue(Field(part,"type"));
@@ -44,7 +47,7 @@ static partial class Qwen {
                 text=parts.ToString();
             }
             if(string.IsNullOrWhiteSpace(text))throw new AnswerError("千问没有返回答案正文，未生成新题。");
-            return ReadContent(text.Trim().TrimStart('\uFEFF'));
+            return ReadContent(text.Trim().TrimStart('\uFEFF'),language);
         }catch(JsonException){throw new AnswerError("千问响应不是完整的 JSON，未生成新题。");}
         catch(InvalidOperationException){throw new AnswerError("千问响应包含无效字段，未生成新题。");}
     }
@@ -82,23 +85,64 @@ static partial class Qwen {
         return (first.StartsWith("public class ",StringComparison.Ordinal)||first.StartsWith("class ",StringComparison.Ordinal)||
             first.StartsWith("func ",StringComparison.Ordinal))&&s.Contains('{')&&s.TrimEnd().TrimEnd(';').EndsWith('}');
     }
-    static Answer ReadContent(string original){
+    static bool IsSolution(JsonElement item)=>TextValue(Field(item,"type")) is "" or "solution" or "code"&&
+        Field(item,"code","solution","代码").ValueKind!=JsonValueKind.Undefined;
+    static string LanguageOf(JsonElement item){
+        var name=TextValue(Field(item,"language","lang","语言")).Trim().Replace(" ","").ToLowerInvariant();
+        return name switch{
+            "python3" or "py" or "py3"=>"python","c++" or "g++"=>"cpp","c#"=>"csharp","golang"=>"go",_=>name};
+    }
+    static Answer ReadContent(string original,string? language,int depth=0,string idea=""){
         string s=original;
-        for(int pass=0;pass<3;pass++){
+        for(int pass=0;pass<6;pass++){
             try{
                 using var parsed=JsonDocument.Parse(s,ResponseOptions);
                 var root=parsed.RootElement;
+                // Some endpoints return a list of independent algorithms. Prefer
+                // explicitly matching entries and validate each one in isolation.
+                if(root.ValueKind==JsonValueKind.Array){
+                    if(root.GetArrayLength()>1){
+                        if(depth>0||language==null||root.GetArrayLength()>32)break;
+                        var choices=root.EnumerateArray().Where(IsSolution)
+                            .Where(v=>LanguageOf(v)==language||LanguageOf(v)=="")
+                            .OrderByDescending(v=>LanguageOf(v)==language);
+                        foreach(var choice in choices){
+                            try{return ReadContent(choice.GetRawText(),language,depth+1,idea);}
+                            catch(AnswerError){continue;}
+                        }
+                        break;
+                    }
+                    if(root.GetArrayLength()==0)break;
+                    root=root[0];
+                }
                 if(root.ValueKind==JsonValueKind.String){s=TextValue(root).Trim();continue;}
+                if(TextValue(Field(root,"type")) is "reasoning" or "thinking")break;
+                if(language!=null&&LanguageOf(root) is {Length:>0} named&&named!=language)break;
+                var explanation=TextValue(Field(root,"idea","explanation","思路","解题思路"));
+                if(!string.IsNullOrWhiteSpace(explanation))idea=explanation;
                 var value=Field(root,"code","solution","代码");
-                if(value.ValueKind==JsonValueKind.Undefined)break;
+                if(value.ValueKind==JsonValueKind.Undefined){
+                    var nested=Field(root,"answer","result","data","solutions","答案");
+                    if(nested.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array or JsonValueKind.String))break;
+                    s=nested.GetRawText();continue;
+                }
+                if(value.ValueKind==JsonValueKind.Object){s=value.GetRawText();continue;}
                 string code=TextValue(value);
                 if(value.ValueKind==JsonValueKind.Array&&value.EnumerateArray().All(v=>v.ValueKind==JsonValueKind.String))
                     code=string.Join("\n",value.EnumerateArray().Select(TextValue));
                 if(string.IsNullOrWhiteSpace(code))throw new AnswerError("本次没有识别到代码，请重新框选完整题目。");
-                string idea=TextValue(Field(root,"idea","explanation","思路","解题思路"));
+                if(code.TrimStart().StartsWith("{\"",StringComparison.Ordinal)||code.TrimStart().StartsWith("[{",StringComparison.Ordinal)){
+                    s=code.Trim();continue;
+                }
+                // Repair an extra layer of escaping only at structural line breaks.
+                // Preserve literal \n inside code strings and regular expressions.
+                if(!code.Contains('\n')&&code.Contains("\\n",StringComparison.Ordinal)){
+                    var lines=code.Replace("\\r\\n","\\n").Replace("\\n    ","\n    ").Replace("\\n\\t","\n    ");
+                    if(LooksLikeCode(lines))code=lines;
+                }
                 return ValidateAnswer(code,idea);
             }catch(JsonException){
-                if(s.StartsWith('{')){
+                if(s.StartsWith('{')||s.StartsWith('[')){
                     var escaped=EscapeLineBreaks(s);
                     if(s!=escaped){s=escaped;continue;}
                 }
@@ -106,11 +150,11 @@ static partial class Qwen {
                 if(block!=null){
                     if(tag=="json"||block.TrimStart().StartsWith('{')){s=block.Trim();continue;}
                     if(tag is "python" or "py" or "python3" or "java" or "cpp" or "c++" or "csharp" or "c#" or "go" or "golang")
-                        return ValidateAnswer(block,"");
+                        return ValidateAnswer(block,idea);
                     if(tag==""){s=block;continue;}
                     break;
                 }
-                if(LooksLikeCode(s))return ValidateAnswer(s,"");
+                if(LooksLikeCode(s))return ValidateAnswer(s,idea);
                 int begin=s.IndexOf('{'),end=s.LastIndexOf('}');
                 if(begin>=0&&end>begin&&(begin!=0||end!=s.Length-1)&&s[begin..].TrimStart('{',' ','\r','\n','\t').StartsWith('"')){
                     s=s[begin..(end+1)];continue;

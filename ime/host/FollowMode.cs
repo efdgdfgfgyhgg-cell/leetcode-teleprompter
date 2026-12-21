@@ -9,9 +9,10 @@ partial class Practice {
         Content="跨软件提示",VerticalAlignment=VerticalAlignment.Center,VerticalContentAlignment=VerticalAlignment.Center,
         Margin=new Thickness(16,0,0,0),Focusable=false,Foreground=Ink};
     readonly DispatcherTimer followTimer=new(){Interval=TimeSpan.FromMilliseconds(85)};
+    readonly DispatcherTimer retryKeys=new(){Interval=TimeSpan.FromSeconds(2)};
     FollowWindow? candidate;
     bool reading;
-    long lastMatch;
+    long lastMatch,noticeUntil;
     int generation;
     nint lastWindow;
     ClientCaret? tracker;
@@ -24,13 +25,20 @@ partial class Practice {
         follow.Checked+=(_,_)=>StartFollow();
         follow.Unchecked+=(_,_)=>StopFollow();
         followTimer.Tick+=(_,_)=>CheckCaret();
+        retryKeys.Tick+=(_,_)=>{
+            if(!globalKeys.Waiting)return;
+            bool idle=cloudNote.Text==Standby();
+            globalKeys.RegisterMissing(keys);
+            ShowKeyStatus();
+            if(idle)Notify(Standby());
+        };
         Closing+=(_,e)=>{
             if(e.Cancel)return;
             StopFollow();
         };
     }
     void HideFollow(){
-        generation++;candidate?.Clear();lastWindow=0;tracker=null;client="";
+        generation++;noticeUntil=0;candidate?.Clear();lastWindow=0;tracker=null;client="";
     }
     void StartFollow(){
         if(globalKeys.Enable(messageSource?.Handle??0,keys) is string error){
@@ -43,12 +51,15 @@ partial class Practice {
             if(!candidate.Safe){FailFollow();return;}
             if(!on)Toggle();
             followTimer.Start();
-            Notify($"全局快捷键已开启。{KeyName(CommandKey.AlternateMode)} 切换显示，微信请先等光标闪烁。");
+            retryKeys.Start();
+            ShowKeyStatus();
+            Notify(Standby());
         }catch(Exception){FailFollow();}
     }
     void StopFollow(){
-        followTimer.Stop();HideFollow();
-        globalKeys.Release();pinned=null;
+        followTimer.Stop();retryKeys.Stop();HideFollow();
+        globalKeys.Release();
+        ShowKeyStatus();
         candidate?.Close();candidate=null;
         if(!waiting)Notify(Standby());
     }
@@ -58,6 +69,10 @@ partial class Practice {
     }
     bool AllowFollow=>globalKeys.Active&&ready&&on&&!IsActive&&IsEnabled&&IsVisible&&!selectingRegion&&!waiting&&follow.IsChecked==true;
     async void CheckCaret(){
+        if(noticeUntil!=0){
+            if(Environment.TickCount64<noticeUntil&&!IsActive&&on&&candidate?.Safe==true)return;
+            HideFollow();
+        }
         var window=TargetArea.GetForegroundWindow();
         if(!AllowFollow||window==0){if(lastWindow!=0)HideFollow();return;}
         if(candidate==null||!candidate.Safe){FailFollow();return;}

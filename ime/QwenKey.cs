@@ -6,9 +6,15 @@ using System.Security.Cryptography;
 using System.Drawing;
 public static class KeyVault {
     static string Folder { get {
+        // Shared by the WPF host and the standalone .NET Framework key manager.
+        string local=Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"..",".private"));
+        if(File.Exists(Path.Combine(local,"qwen.dpapi")))return local;
         string home=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if(String.IsNullOrEmpty(home))throw new DirectoryNotFoundException();
-        return Path.Combine(home,"Desktop","leetcode-teleprompter","ime",".private");
+        if(!String.IsNullOrEmpty(home)){
+            string legacy=Path.Combine(home,"Desktop","leetcode-teleprompter","ime",".private");
+            if(File.Exists(Path.Combine(legacy,"qwen.dpapi")))return legacy;
+        }
+        return local;
     } }
     static string FileName { get {return Path.Combine(Folder,"qwen.dpapi");} }
     static bool Valid(string s) {

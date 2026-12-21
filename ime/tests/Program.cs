@@ -58,6 +58,13 @@ static class Checks {
             Check(store.Read(out errors).Count==2&&errors==1,"isolate bad records");
             Check(store.SetWhole(true)&&new AnswerHistory(path).Whole&&store.SetWhole(false)&&!new AnswerHistory(path).Whole,"remember and reset F9 mode");
             Check(!new AnswerHistory(file).Save(item),"report unwritable destination");
+            var promptPath=Path.Combine(path,"settings","prompt.dpapi");
+            Check(AnswerPrompt.Load(promptPath)==Qwen.DefaultPrompt,"default capture prompt");
+            AnswerPrompt.Save(promptPath,"LOCAL-ONLY-TEST");
+            Check(AnswerPrompt.Load(promptPath)=="LOCAL-ONLY-TEST"&&
+                !System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(promptPath)).Contains("LOCAL-ONLY-TEST"),"encrypted prompt survives restart");
+            AnswerPrompt.Save(promptPath,"新的格式\n保留缩进");
+            Check(AnswerPrompt.Load(promptPath)=="新的格式\n保留缩进","replace multiline prompt");
         }finally{
             if(Directory.Exists(path))Directory.Delete(path,true);
         }
@@ -71,6 +78,26 @@ static class Checks {
         HistoryChecks(result);
         string fences=new string((char)96,3);
         var solution=JsonSerializer.Serialize(new{code=result.Code,idea=result.Idea});
+        var single="["+"\n  "+solution+"\n]";
+        Check(Qwen.Parse(Envelope(single))==result,"single answer array retains code and idea");
+        var alternatives=new[]{
+            new{solution_id="java",language="Java",code="class Solution {}"},
+            new{solution_id="empty",language="Python3",code=""},
+            new{solution_id="python3_dfs",language="Python3",code=result.Code},
+            new{solution_id="python3_bfs",language="Python3",code="def other():\n    return 1"}};
+        Check(Qwen.Parse(Envelope(JsonSerializer.Serialize(alternatives)),Language)==new Answer(result.Code,Qwen.MissingIdea),
+            "prefer first valid solution in requested language");
+        Check(Qwen.Parse(JsonSerializer.Serialize(new{choices=new[]{new{finish_reason="stop",message=new{content=alternatives}}}}),Language).Code==result.Code,
+            "direct content with multiple algorithms");
+        Check(Qwen.Parse(Envelope(JsonSerializer.Serialize(new{solutions=alternatives})),Language).Code==result.Code,"nested solutions");
+        try{Qwen.Parse(Envelope(JsonSerializer.Serialize(alternatives)),"go");throw new Exception("Wrong language selected");}
+        catch(AnswerError e){Check(e.Reply!=null,"never silently switch languages");}
+        Check(Qwen.Parse(Envelope($"{fences}json\n{single}\n{fences}"))==result,"single answer array in markdown");
+        Check(Qwen.Parse(Envelope(JsonSerializer.Serialize(single)))==result,"double encoded answer array");
+        foreach(var ambiguous in new[]{"[]","["+solution+","+solution+"]"}){
+            try{Qwen.Parse(Envelope(ambiguous));throw new Exception("Accepted ambiguous answer list");}
+            catch(AnswerError e){Check(e.Reply==ambiguous,"empty or multiple answers require review");}
+        }
         Check(Qwen.Parse(Envelope($"答复\n{fences}json\n{solution}\n{fences}"))==result,"JSON in markdown");
         Check(Qwen.Parse(Envelope($"结果为 {solution}。"))==result,"prose around object");
         Check(Qwen.Parse(Envelope(JsonSerializer.Serialize(solution)))==result,"double encoded result");
@@ -82,6 +109,14 @@ static class Checks {
         Check(Qwen.Parse(Envelope(solution.Replace("\\n","\n")))==result,"unescaped newline in JSON string");
         Check(Qwen.Parse(JsonSerializer.Serialize(new{choices=new[]{new{finish_reason="stop",message=new{content=resultObject()}}}}))==result,"object content");
         object resultObject()=>new{code=result.Code,idea=result.Idea};
+        Check(Qwen.Parse(JsonSerializer.Serialize(new{choices=new[]{new{finish_reason="stop",message=new{content=new[]{resultObject()}}}}}))==result,
+            "direct array of answer objects");
+        Check(Qwen.Parse(Envelope(JsonSerializer.Serialize(new{result=new{solution=resultObject()}})))==result,"nested solution");
+        Check(Qwen.Parse(Envelope(JsonSerializer.Serialize(new{code=solution})))==result,"embedded JSON in code field");
+        Check(Qwen.Parse(Envelope(single.Replace("\\n","\n")))==result,"unescaped newlines in answer array");
+        Check(Qwen.Parse(Envelope(JsonSerializer.Serialize(new{code="def test():\\n    return 42",idea=result.Idea})))==result,"double escaped indentation");
+        var literal="def test():\n    return '\\n    '";
+        Check(Qwen.Parse(Envelope(JsonSerializer.Serialize(new{code=literal}))).Code==literal,"literal escape in source stays unchanged");
         var segments=new[]{new{type="reasoning",text="PRIVATE"},new{type="text",text=solution}};
         Check(Qwen.Parse(JsonSerializer.Serialize(new{output=new{choices=new[]{new{finish_reason="stop",message=new{content=segments}}}}}))==result,
             "text segments exclude reasoning");

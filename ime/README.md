@@ -59,6 +59,8 @@ try {
 }
 ```
 
+运行 `Practice.exe --check --manual --capture-only` 可在本机验证受保护的框选、取消、单次发送和焦点保留。默认使用模拟服务。额外传入 `--cloud-card` 时，只有选区与生成的固定题卡逐字节一致才会调用千问，发送的是生成的题卡，可能计费。
+
 单独运行 `Checks.exe --cloud-card` 会用本机密钥把程序生成的固定练习题卡发给千问，可能计费。请勿向公开仓库提交任何真实凭据或测试输出。
 
 ### 跨软件候选框测试
@@ -70,7 +72,7 @@ dotnet build .\ime\follow-tests\FollowChecks.csproj -c Release --configfile .\im
 .\ime\obj\follow-checks\FollowChecks.exe
 ```
 
-关闭主程序后执行快捷键测试。第一条检查默认设置，第二条使用已有的本机设置。测试期间会短暂注册快捷键，验证冲突回滚、重新绑定和释放，不模拟按键或触发拍题。
+关闭主程序后执行快捷键测试。第一条检查默认设置，第二条使用已有的本机设置。测试期间会短暂注册快捷键，验证截图优先、单键冲突恢复、重新绑定和释放，不模拟按键或触发拍题。
 
 ```powershell
 .\ime\obj\follow-checks\FollowChecks.exe --keys

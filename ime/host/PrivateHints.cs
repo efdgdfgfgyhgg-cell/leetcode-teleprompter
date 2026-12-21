@@ -6,7 +6,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 
 // Windows capture preference for the suggestion layer only. Text, editor chrome
-// and the explicit upload confirmation remain ordinary, visible windows.
+// and settings remain ordinary, visible windows.
 partial class Practice {
     [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(nint h,uint value);
     [DllImport("user32.dll")] static extern bool GetWindowDisplayAffinity(nint h,out uint value);
@@ -17,7 +17,7 @@ partial class Practice {
     readonly CheckBox protect=new(){
         Content="保护提示",VerticalAlignment=VerticalAlignment.Center,VerticalContentAlignment=VerticalAlignment.Center,
         Margin=new Thickness(18,0,0,0),Foreground=Muted,Focusable=false,
-        ToolTip="请求 Windows 在支持的截图和共享中排除灰字和思路。正文、题面预览及工具栏仍可见，请以接收端为准。"
+        ToolTip="请求 Windows 在支持的截图和共享中排除灰字和思路。正文、设置及工具栏仍可见，请以接收端为准。"
     };
     Window? privateWindow;
     nint privateHandle;

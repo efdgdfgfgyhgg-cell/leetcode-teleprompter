@@ -137,7 +137,7 @@ partial class Practice : Window {
                 // publishes the restored custom answer via PracticeUseAnswer.
                 Native.Start(new WindowInteropHelper(this).Handle,ActiveAnswer==null?Id:bank[0].id,language,profile);
                 ready=true;ApplyProtection();timer.Start();
-                if(!test&&followAtLaunch)follow.IsChecked=true;
+                if(!test&&(followAtLaunch||startGlobal))follow.IsChecked=true;
                 if(test)await Test();
             }catch(Exception ex){
                 if(test){new Report().Save("wpf.json",ex.ToString());Close();}
@@ -284,6 +284,7 @@ partial class Practice : Window {
         var report=new Report();
         string? problem=null;
         try{
+            if(captureOnly){await TestSessionHotkey(report);return;}
             async Task Check(string name,string? expected,Phase phase=Phase.Match){
                 await Task.Delay(250);
                 if(phase!=Phase.Away){
@@ -366,6 +367,7 @@ partial class Practice : Window {
         a.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("/Practice;component/Controls.xaml",UriKind.Relative)});
         var main=new Practice(args.Contains("--check"),args.Contains("--profile"),args.Contains("--resume")){
             cloudCard=args.Contains("--check")&&args.Contains("--cloud-card"),
+            captureOnly=args.Contains("--check")&&args.Contains("--capture-only"),
             followAtLaunch=args.Contains("--follow")
         };
         if(!main.test&&args.Contains("--latest-capture")&&main.received.Count>0)
