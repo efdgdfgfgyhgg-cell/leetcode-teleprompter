@@ -6,6 +6,19 @@ using System.Windows.Forms;
 // Only acquire the final rectangle, at mouse-up, while the verified capture
 // exclusion is still in effect. No time gap for a new foreground window.
 sealed class RegionPicker:Form {
+    [StructLayout(LayoutKind.Sequential)]
+    struct CursorInfo {
+        internal int Size,Flags;
+        internal nint Handle;
+        internal Point Position;
+    }
+    [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CursorInfo info);
+    // Cursor.Current is thread-local. Read the actual pointer over the source
+    // application before minimizing the host or opening the selection window.
+    internal static nint PointerHandle(){
+        var info=new CursorInfo{Size=Marshal.SizeOf<CursorInfo>()};
+        return GetCursorInfo(ref info)?info.Handle:0;
+    }
     [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(nint window,uint affinity);
     [DllImport("user32.dll")] static extern bool GetWindowDisplayAffinity(nint window,out uint affinity);
     internal bool Protected=>IsHandleCreated&&GetWindowDisplayAffinity(Handle,out uint flag)&&flag==0x11;
@@ -16,13 +29,16 @@ sealed class RegionPicker:Form {
     Point? anchor;
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Rectangle Selected {get;private set;}
-    public RegionPicker(Rectangle monitor,bool acquire=false){
+    public RegionPicker(Rectangle monitor,bool acquire=false,nint pointer=0){
         this.acquire=acquire;
         desktop=monitor;Text="框选题面";
         FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;TopMost=true;
         AutoScaleMode=AutoScaleMode.None;StartPosition=FormStartPosition.Manual;Bounds=monitor;
         BackColor=Color.FromArgb(15,24,43);Opacity=.42;TransparencyKey=Color.Fuchsia;
-        DoubleBuffered=true;Cursor=Cursors.Cross;KeyPreview=true;
+        DoubleBuffered=true;KeyPreview=true;
+        // Cursor(IntPtr) borrows the original handle, preserving the theme,
+        // animation and hotspot without replacing any system cursor.
+        if(pointer!=0)Cursor=new Cursor(pointer);
     }
     protected override void OnHandleCreated(EventArgs e){
         base.OnHandleCreated(e);
@@ -34,8 +50,22 @@ sealed class RegionPicker:Form {
             if(!Protected)throw new AnswerError("无法确认框选保护，已停止截图。");
         }
         base.SetVisibleCore(visible);
+        if(visible&&Bounds.Contains(Cursor.Position))Cursor.Current=Cursor;
     }
-    protected override void OnShown(EventArgs e){Bounds=desktop;Activate();base.OnShown(e);}
+    protected override void WndProc(ref Message m){
+        const int WM_SETCURSOR=0x0020;
+        if(m.Msg==WM_SETCURSOR&&m.WParam==Handle){
+            Cursor.Current=Cursor;
+            m.Result=1;
+            return;
+        }
+        base.WndProc(ref m);
+    }
+    protected override void OnShown(EventArgs e){
+        Bounds=desktop;Activate();
+        if(Bounds.Contains(Cursor.Position))Cursor.Current=Cursor;
+        base.OnShown(e);
+    }
     protected override void OnPaint(PaintEventArgs e){
         base.OnPaint(e);
         if(!Selected.IsEmpty){
@@ -52,7 +82,10 @@ sealed class RegionPicker:Form {
         e.Graphics.FillRectangle(Brushes.Black,textBox);
         e.Graphics.DrawString(tip,font,Brushes.White,textBox.Left+15,textBox.Top+10);
     }
-    internal void BeginSelection(Point screen){anchor=screen;Capture=true;Selected=Rectangle.Empty;Invalidate();}
+    internal void BeginSelection(Point screen){
+        anchor=screen;Capture=true;Cursor.Current=Cursor;
+        Selected=Rectangle.Empty;Invalidate();
+    }
     internal void FinishSelection(Point screen){
         if(anchor==null)return;
         Selected=CaptureGeometry.Drag(desktop,anchor.Value,screen);

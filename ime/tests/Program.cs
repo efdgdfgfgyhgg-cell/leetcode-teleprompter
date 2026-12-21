@@ -19,7 +19,7 @@ static class Checks {
         choices=new[]{new {message=new{content=text,reasoning_content="PRIVATE ignored"},finish_reason=finish}}});
     static readonly string Valid=Envelope(JsonSerializer.Serialize(new{code="def test():\r\n\treturn 42\n",idea="返回答案。"}));
     static readonly string Language="python";
-    sealed class Reply(string body,HttpStatusCode status=HttpStatusCode.OK):HttpMessageHandler {
+    sealed class Reply(string body,HttpStatusCode status=HttpStatusCode.OK,string? fallback=null):HttpMessageHandler {
         public int Hits;
         public Uri? Target;
         public string? Payload,Auth;
@@ -28,7 +28,7 @@ static class Checks {
             Target=req.RequestUri;
             Auth=req.Headers.Authorization?.ToString();
             Payload=await req.Content!.ReadAsStringAsync(ct);
-            return new HttpResponseMessage(status){Content=new StringContent(body)};
+            return new HttpResponseMessage(status){Content=new StringContent(Hits>1&&fallback!=null?fallback:body)};
         }
     }
     // A self-contained, deterministic practice card. No desktop / clipboard / files.
@@ -91,12 +91,12 @@ static class Checks {
             "direct content with multiple algorithms");
         Check(Qwen.Parse(Envelope(JsonSerializer.Serialize(new{solutions=alternatives})),Language).Code==result.Code,"nested solutions");
         try{Qwen.Parse(Envelope(JsonSerializer.Serialize(alternatives)),"go");throw new Exception("Wrong language selected");}
-        catch(AnswerError e){Check(e.Reply!=null,"never silently switch languages");}
+        catch(AnswerError e){Check(e.NeedsSolution,"never silently switch languages");}
         Check(Qwen.Parse(Envelope($"{fences}json\n{single}\n{fences}"))==result,"single answer array in markdown");
         Check(Qwen.Parse(Envelope(JsonSerializer.Serialize(single)))==result,"double encoded answer array");
         foreach(var ambiguous in new[]{"[]","["+solution+","+solution+"]"}){
             try{Qwen.Parse(Envelope(ambiguous));throw new Exception("Accepted ambiguous answer list");}
-            catch(AnswerError e){Check(e.Reply==ambiguous,"empty or multiple answers require review");}
+            catch(AnswerError e){Check(e.NeedsSolution,"empty or multiple answers require a solution");}
         }
         Check(Qwen.Parse(Envelope($"答复\n{fences}json\n{solution}\n{fences}"))==result,"JSON in markdown");
         Check(Qwen.Parse(Envelope($"结果为 {solution}。"))==result,"prose around object");
@@ -120,12 +120,12 @@ static class Checks {
         var segments=new[]{new{type="reasoning",text="PRIVATE"},new{type="text",text=solution}};
         Check(Qwen.Parse(JsonSerializer.Serialize(new{output=new{choices=new[]{new{finish_reason="stop",message=new{content=segments}}}}}))==result,
             "text segments exclude reasoning");
-        try{Qwen.Parse(Envelope("unstructured response"));throw new Exception("Missing review");}
-        catch(AnswerError e){Check(e.Reply=="unstructured response"&&!e.Message.Contains("unstructured"),"review only final content locally");}
+        try{Qwen.Parse(Envelope("unstructured response"));throw new Exception("Missing validation");}
+        catch(AnswerError e){Check(e.NeedsSolution&&!e.Message.Contains("unstructured"),"ambiguous response requests code without leaking text");}
         try{Qwen.Parse(Envelope(solution,"length"));throw new Exception("Accepted partial answer");}
-        catch(AnswerError e){Check(e.Reply==null&&e.Message.Contains("截断"),"do not recover truncated answers");}
+        catch(AnswerError e){Check(!e.NeedsSolution&&e.Message.Contains("截断"),"do not recover truncated answers");}
         try{Qwen.Parse(Envelope(""));throw new Exception("Accepted empty content");}
-        catch(AnswerError e){Check(e.Reply==null&&e.Message.Contains("正文"),"empty body error separate from format error");}
+        catch(AnswerError e){Check(e.NeedsSolution&&e.Message.Contains("正文"),"empty body error separate from format error");}
         Check(fake.Target?.ToString()=="https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions"&&
               fake.Auth=="Bearer sk-TEST-FIXTURE-PRIVATE"&&fake.Hits==1,"single request to Beijing");
         using var payload=JsonDocument.Parse(fake.Payload!);
@@ -135,6 +135,36 @@ static class Checks {
               !body.GetProperty("stream").GetBoolean()&&!fake.Payload!.Contains("PRIVATE"),"model, stateless text output, no secret in body");
         Check(content[0].GetProperty("image_url").GetProperty("url").GetString()=="data:image/png;base64,"+Convert.ToBase64String(png)&&
               content[1].GetProperty("text").GetString()!.Contains("只写函数"),"exact PNG and user prompt");
+        var examples=Envelope("""[{"graph":[[1],[]],"expected_output":[0,1]},{"graph":[[0]],"expected_output":[]}]""");
+        var recovered=new Reply(examples,fallback:Envelope($"{fences}python\n{result.Code}\n{fences}"));
+        using(var retry=new HttpClient(recovered)){
+            var answer=await Qwen.SolveAsync(retry,"sk-test",png,Language,"只写函数",default);
+            Check(answer.Code==result.Code&&recovered.Hits==2,"examples trigger one automatic solution request");
+            using var second=JsonDocument.Parse(recovered.Payload!);
+            var parts=second.RootElement.GetProperty("messages")[1].GetProperty("content");
+            Check(parts[0].GetRawText()==content[0].GetRawText()&&parts[1].GetProperty("text").GetString()!.Contains("只写函数")&&
+                parts[1].GetProperty("text").GetString()!.Contains("Python 3")&&!recovered.Payload!.Contains("PRIVATE")&&
+                !recovered.Payload.Contains("expected_output")&&second.RootElement.GetProperty("response_format").GetProperty("type").GetString()=="text",
+                "retry reuses selection, language and preference only");
+        }
+        foreach(var (reply,hits) in new[]{(examples,2),(Envelope("NO_SOLUTION"),2),(Envelope("""{"code":"[1,2]"}"""),2),
+            (Envelope("", "content_filter"),1),(Envelope(solution,"length"),1),(Envelope($"{fences}java\nclass Solution {{}}\n{fences}"),2)}){
+            var stub=new Reply(reply);
+            using var retry=new HttpClient(stub);
+            await Reject(()=>Qwen.SolveAsync(retry,"sk-test",png,Language,"",default),"unusable solution");
+            Check(stub.Hits==hits,"bounded attempts");
+        }
+        var imported="from collections import deque\n\n"+result.Code;
+        Check(Qwen.Parse(Envelope(imported),Language).Code==imported,"plain Python with imports");
+        var mixed=$"{fences}json\n[1,2]\n{fences}\n{fences}python\n{imported}\n{fences}";
+        Check(Qwen.Parse(Envelope(mixed),Language).Code==imported,"skip fenced test data before code");
+        foreach(var (lang,code) in new[]{("cpp","class Solution { public: int test() {return 42;} };"),
+            ("java","class Solution { public int test() {return 42;} }"),("go","func test() int { return 42 }"),
+            ("csharp","public class Solution { public int Test() => 42; }")})
+            Check(Qwen.Parse(Envelope(JsonSerializer.Serialize(new{code})),lang).Code==code,"accept "+lang+" solution");
+        var shortIdea=Qwen.Parse(Envelope(JsonSerializer.Serialize(new{code=result.Code,idea=new string('a',173)+"😀答案"})),Language);
+        Check(shortIdea.Code==result.Code&&shortIdea.Idea.Length<=175&&shortIdea.Idea.EndsWith("…")&&
+            !shortIdea.Idea.Any(char.IsSurrogate),"long idea never drops good code or splits a character");
         var one=Preview.For(result.Code,"def t",false);
         var all=Preview.For(result.Code,"def t",true);
         Check(one is {Tail:"est():",More:"",Line:0},"line mode shows typed suffix only");
@@ -163,8 +193,7 @@ static class Checks {
             (Envelope("{\"code\":\"abc\\u0000z\",\"idea\":\"idea\"}"),"NUL"),
             (Envelope("{\"code\":\"abc\\u202ez\",\"idea\":\"idea\"}"),"hidden bidi"),
             (Envelope(JsonSerializer.Serialize(new{code=new string('x',225),idea="x"})),"line limit"),
-            (Envelope(JsonSerializer.Serialize(new{code=string.Concat(Enumerable.Repeat("x\n",240)),idea="x"})),"row limit"),
-            (Envelope(JsonSerializer.Serialize(new{code="return 1",idea=new string('a',176)})),"idea limit")}){
+            (Envelope(JsonSerializer.Serialize(new{code=string.Concat(Enumerable.Repeat("x\n",240)),idea="x"})),"row limit")}){
             await Reject(()=>Task.FromResult(Qwen.Parse(raw)),label);
         }
         foreach(var status in new[]{401,403,429,500,302}){

@@ -134,19 +134,29 @@ partial class Practice {
         report.Add("api-line-no-refetch",Refresh(),received.Count==currentCount+1&&rest.Text==""&&tail.Text.StartsWith("ice("));
         SnapshotPractice("card-line");
     }
+    sealed class SampleThenCode:System.Net.Http.HttpMessageHandler {
+        internal int Calls;
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request,System.Threading.CancellationToken token){
+            var content=++Calls==1?"""[{"n":2,"expected_output":4}]""":"def twice(n):\n    return n * 2";
+            var body=System.Text.Json.JsonSerializer.Serialize(new{choices=new[]{new{finish_reason="stop",message=new{content}}}});
+            return Task.FromResult(new System.Net.Http.HttpResponseMessage{Content=new System.Net.Http.StringContent(body)});
+        }
+    }
     sealed class FixedQuestion(byte[] original,bool online):IQuestionService {
         public bool Configured=>true;
+        internal readonly SampleThenCode Stub=new();
         internal int Count;
         internal bool Exact=true;
-        public Task<Answer> Solve(byte[] png,string language,string prompt,System.Threading.CancellationToken token){
+        public async Task<Answer> Solve(byte[] png,string language,string prompt,System.Threading.CancellationToken token){
             Count++;
             Exact&=original.AsSpan().SequenceEqual(png)&&language=="python"&&prompt.Length>0;
             if(online){
                 if(!Exact||Count!=1)throw new AnswerError("测试选区不匹配，已取消。");
                 // Even in the explicit cloud test, only transmit the generated fixture.
-                return new BeijingService().Solve(original,language,prompt,token);
+                return await new BeijingService().Solve(original,language,prompt,token);
             }
-            return Task.FromResult(new Answer("def twice(n):\n    return n * 2","将输入乘以二。"));
+            using var http=new System.Net.Http.HttpClient(Stub);
+            return await Qwen.SolveAsync(http,"fixture",png,language,prompt,token);
         }
     }
     async Task TestSessionHotkey(Report report){
@@ -172,31 +182,64 @@ partial class Practice {
             var region=w.RectangleToScreen(w.ClientRectangle);
             int count=received.Count;
             bool cancel=true,safe=false,preview=false;
+            bool arrow=false,beam=false,drag=false;
+            var arrowCursor=System.Windows.Forms.Cursors.Arrow;
+            var textCursor=System.Windows.Forms.Cursors.IBeam;
+            async Task FromPointer(System.Windows.Forms.Cursor expected){
+                // Put the fixture itself under the pointer without moving the mouse.
+                // Restore its position before the selection is captured.
+                var pos=System.Windows.Forms.Cursor.Position;
+                w.Cursor=expected;
+                w.Location=new System.Drawing.Point(pos.X-card.Width/2,pos.Y-card.Height/2);
+                w.Activate();w.Refresh();await Task.Delay(180);
+                System.Windows.Forms.Cursor.Current=expected;
+                bool original=RegionPicker.PointerHandle()==expected.Handle;
+                var pending=CaptureQuestion(true);
+                w.Location=region.Location;
+                w.Refresh();
+                await pending;
+                report.Add(cancel?"source-arrow":"source-ibeam",Refresh(),original);
+            }
             int ticks=0;
             drive.Tick+=(_,_)=>{
                 var modal=Application.Current.Windows.OfType<CloudDialog>().FirstOrDefault(d=>d.IsVisible);
                 if(modal!=null){preview=true;modal.DialogResult=false;return;}
                 var picker=System.Windows.Forms.Application.OpenForms.OfType<RegionPicker>().FirstOrDefault();
                 if(picker==null||!picker.Visible)return;
-                if(cancel||!picker.Bounds.Contains(region)){picker.CancelSelection();return;}
-                if(++ticks==1){picker.BeginSelection(region.Location);return;}
+                bool SamePointer(System.Windows.Forms.Cursor expected)=>
+                    picker.Cursor.Handle==expected.Handle&&RegionPicker.PointerHandle()==expected.Handle;
+                if(cancel){
+                    arrow=SamePointer(arrowCursor);
+                    picker.CancelSelection();return;
+                }
+                if(!picker.Bounds.Contains(region)){picker.CancelSelection();return;}
+                if(++ticks==1){
+                    beam=SamePointer(textCursor);
+                    picker.BeginSelection(region.Location);return;
+                }
+                drag=picker.Capture&&SamePointer(textCursor);
                 safe=picker.Protected&&!picker.ShowInTaskbar;
                 picker.FinishSelection(new System.Drawing.Point(region.Right,region.Bottom));
             };
             drive.Start();
-            await CaptureQuestion(true);
+            await FromPointer(arrowCursor);
+            report.Add("picker-original-arrow",Refresh(),arrow);
             report.Add("cancel-no-upload",Refresh(),fixedQuestion.Count==0&&received.Count==count);
             cancel=false;
             w.Activate();w.Refresh();await Task.Delay(350);
-            await CaptureQuestion(true);
+            await FromPointer(textCursor);
             drive.Stop();
             await Task.Delay(240);
             report.Add("picker-protected",Refresh(),safe);
+            report.Add("picker-original-ibeam",Refresh(),beam);
+            report.Add("picker-original-during-drag",Refresh(),drag);
             report.Add("exact-auto-send-once",Refresh(),!preview&&fixedQuestion.Count==1&&fixedQuestion.Exact);
             report.Add("no-focus-steal",Refresh(),!IsActive&&WindowState==WindowState.Minimized&&TargetArea.GetForegroundWindow()==w.Handle);
             var compact=string.Concat(Code.Where(c=>!char.IsWhiteSpace(c)));
             bool expected=compact is "deftwice(n):returnn*2" or "deftwice(n):return2*n" or "deftwice(n):returnn+n" or "deftwice(n):returnn<<1";
             report.Add("auto-load-answer",Refresh(),received.Count==count+1&&expected&&ActiveAnswer?.Idea.Any(c=>c>=0x4e00&&c<=0x9fff)==true);
+            if(!cloudCard)report.Add("auto-recover-examples",Refresh(),fixedQuestion.Stub.Calls==2&&expected);
+            report.Add("auto-follow-answer",Refresh(),expected&&FollowMatch.Find(Code,"def tw",false)?.Text=="ice(n):");
             if(!expected)File.WriteAllText("capture-status.txt",cloudNote.Text);
         }finally{
             drive.Stop();w.Close();service=previous;

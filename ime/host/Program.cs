@@ -149,7 +149,7 @@ partial class Practice : Window {
     void Switch(){
         if(selecting||question.SelectedIndex<0||lang.SelectedIndex<0)return;
         CancelRequest();
-        if(repair.Visibility!=Visibility.Visible&&!selectingRegion)Notify(Standby());
+        if(!selectingRegion)Notify(Standby());
         FlushHistory();
         if(index<bank.Length)drafts[(index,language)]=editor.Text;
         selecting=true;

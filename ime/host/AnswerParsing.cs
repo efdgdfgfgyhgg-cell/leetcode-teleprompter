@@ -32,7 +32,10 @@ static partial class Qwen {
                 "length"=>"本次答案被截断，请缩小题目范围或要求简短解法。",
                 "content_filter"=>"本次回答被服务端过滤，未生成新题。",
                 _=>"无法确认答案完整，未生成新题。"});
-            var content=Field(Field(choice,"message"),"content");
+            var message=Field(choice,"message");
+            if(!string.IsNullOrWhiteSpace(TextValue(Field(message,"refusal"))))
+                throw new AnswerError("千问未能回答，已保留原练习。");
+            var content=Field(message,"content");
             string text=TextValue(content);
             if(content.ValueKind==JsonValueKind.Object)text=content.GetRawText();
             if(content.ValueKind==JsonValueKind.Array&&content.GetArrayLength()>0&&
@@ -46,23 +49,33 @@ static partial class Qwen {
                 }
                 text=parts.ToString();
             }
-            if(string.IsNullOrWhiteSpace(text))throw new AnswerError("千问没有返回答案正文，未生成新题。");
+            if(string.IsNullOrWhiteSpace(text))throw new AnswerError("千问没有返回答案正文，未生成新题。",needsSolution:true);
             return ReadContent(text.Trim().TrimStart('\uFEFF'),language);
         }catch(JsonException){throw new AnswerError("千问响应不是完整的 JSON，未生成新题。");}
         catch(InvalidOperationException){throw new AnswerError("千问响应包含无效字段，未生成新题。");}
     }
-    static string? SingleFence(string text,out string tag){
+    static string? SingleFence(string text,out string tag,string? language=null){
         tag="";
         var fence=new string((char)96,3);
         int first=text.IndexOf(fence,StringComparison.Ordinal);
         if(first<0){fence="~~~";first=text.IndexOf(fence,StringComparison.Ordinal);}
         if(first<0)return null;
-        int start=text.IndexOf('\n',first+3);
-        if(start<0)return null;
-        int end=text.IndexOf(fence,start+1,StringComparison.Ordinal);
-        if(end<0||text.IndexOf(fence,end+3,StringComparison.Ordinal)>=0)return null;
-        tag=text[(first+3)..start].Trim().ToLowerInvariant();
-        return text[(start+1)..end].TrimEnd('\r','\n');
+        bool multiple=false;
+        while(first>=0){
+            int start=text.IndexOf('\n',first+3);
+            if(start<0)return null;
+            int end=text.IndexOf(fence,start+1,StringComparison.Ordinal);
+            if(end<0)return null;
+            tag=text[(first+3)..start].Trim().ToLowerInvariant();
+            var block=text[(start+1)..end].TrimEnd('\r','\n');
+            first=text.IndexOf(fence,end+3,StringComparison.Ordinal);
+            if(!multiple&&first<0)return block;
+            // Ignore sample input/output blocks and snippets in other languages.
+            if(language==null)return null;
+            if((tag==""||NormalizeLanguage(tag)==language)&&LooksLikeCode(block,language))return block;
+            multiple=true;
+        }
+        return null;
     }
     // Some responses contain literal line breaks inside JSON strings.
     static string EscapeLineBreaks(string s){
@@ -77,18 +90,21 @@ static partial class Qwen {
         }
         return result.ToString();
     }
-    static bool LooksLikeCode(string s){
-        if(!s.Contains('\n'))return false;
-        string first=s[..s.IndexOf('\n')].Trim();
-        if((first.StartsWith("def ",StringComparison.Ordinal)||first.StartsWith("class ",StringComparison.Ordinal))&&
-           first.EndsWith(':')&&(s.Contains("\n    ")||s.Contains("\n\t")))return true;
-        return (first.StartsWith("public class ",StringComparison.Ordinal)||first.StartsWith("class ",StringComparison.Ordinal)||
-            first.StartsWith("func ",StringComparison.Ordinal))&&s.Contains('{')&&s.TrimEnd().TrimEnd(';').EndsWith('}');
+    static bool LooksLikeCode(string s,string? language=null){
+        if(language!="python"&&s.Contains('{')&&s.TrimEnd().TrimEnd(';').EndsWith('}')&&s.Contains('('))return true;
+        if(language!=null&&language!="python")return false;
+        return s.Split('\n').Any(line=>{
+            var t=line.TrimStart();
+            return (t.StartsWith("def ",StringComparison.Ordinal)||t.StartsWith("async def ",StringComparison.Ordinal))&&t.Contains('(');
+        });
     }
     static bool IsSolution(JsonElement item)=>TextValue(Field(item,"type")) is "" or "solution" or "code"&&
         Field(item,"code","solution","代码").ValueKind!=JsonValueKind.Undefined;
     static string LanguageOf(JsonElement item){
-        var name=TextValue(Field(item,"language","lang","语言")).Trim().Replace(" ","").ToLowerInvariant();
+        return NormalizeLanguage(TextValue(Field(item,"language","lang","语言")));
+    }
+    static string NormalizeLanguage(string tag){
+        var name=tag.Trim().Replace(" ","").ToLowerInvariant();
         return name switch{
             "python3" or "py" or "py3"=>"python","c++" or "g++"=>"cpp","c#"=>"csharp","golang"=>"go",_=>name};
     }
@@ -130,7 +146,7 @@ static partial class Qwen {
                 string code=TextValue(value);
                 if(value.ValueKind==JsonValueKind.Array&&value.EnumerateArray().All(v=>v.ValueKind==JsonValueKind.String))
                     code=string.Join("\n",value.EnumerateArray().Select(TextValue));
-                if(string.IsNullOrWhiteSpace(code))throw new AnswerError("本次没有识别到代码，请重新框选完整题目。");
+                if(string.IsNullOrWhiteSpace(code))throw new AnswerError("本次没有识别到代码。",needsSolution:true);
                 if(code.TrimStart().StartsWith("{\"",StringComparison.Ordinal)||code.TrimStart().StartsWith("[{",StringComparison.Ordinal)){
                     s=code.Trim();continue;
                 }
@@ -140,21 +156,23 @@ static partial class Qwen {
                     var lines=code.Replace("\\r\\n","\\n").Replace("\\n    ","\n    ").Replace("\\n\\t","\n    ");
                     if(LooksLikeCode(lines))code=lines;
                 }
-                return ValidateAnswer(code,idea);
+                return ValidateAnswer(code,idea,language);
             }catch(JsonException){
                 if(s.StartsWith('{')||s.StartsWith('[')){
                     var escaped=EscapeLineBreaks(s);
                     if(s!=escaped){s=escaped;continue;}
                 }
-                var block=SingleFence(s,out var tag);
+                var block=SingleFence(s,out var tag,language);
                 if(block!=null){
                     if(tag=="json"||block.TrimStart().StartsWith('{')){s=block.Trim();continue;}
-                    if(tag is "python" or "py" or "python3" or "java" or "cpp" or "c++" or "csharp" or "c#" or "go" or "golang")
-                        return ValidateAnswer(block,idea);
+                    if(NormalizeLanguage(tag) is "python" or "java" or "cpp" or "csharp" or "go"){
+                        if(language!=null&&NormalizeLanguage(tag)!=language)break;
+                        return ValidateAnswer(block,idea,language);
+                    }
                     if(tag==""){s=block;continue;}
                     break;
                 }
-                if(LooksLikeCode(s))return ValidateAnswer(s,idea);
+                if(LooksLikeCode(s))return ValidateAnswer(s,idea,language);
                 int begin=s.IndexOf('{'),end=s.LastIndexOf('}');
                 if(begin>=0&&end>begin&&(begin!=0||end!=s.Length-1)&&s[begin..].TrimStart('{',' ','\r','\n','\t').StartsWith('"')){
                     s=s[begin..(end+1)];continue;
@@ -162,23 +180,31 @@ static partial class Qwen {
                 break;
             }
         }
-        // Ambiguous text is offered for local correction, never silently treated as code.
-        string? editable=original.Length<=32768&&!original.Any(c=>c!='\r'&&c!='\t'&&UnsafeCharacter(c))?original:null;
-        throw new AnswerError(editable==null?"答复未包含可安全使用的代码，未生成新题。":
-            "已收到答复，格式无法自动识别。可点「整理代码」，无需重新请求。",editable);
+        throw new AnswerError("千问未返回可用代码。",needsSolution:true);
     }
-    internal static Answer ValidateAnswer(string code,string idea){
+    static Answer ValidateAnswer(string code,string idea,string? language){
         code=Preview.Normalize(code).Trim('\n').TrimEnd();
-        if(code.TrimStart().StartsWith(new string((char)96,3),StringComparison.Ordinal)||code.TrimStart().StartsWith("~~~",StringComparison.Ordinal))
-            code=SingleFence(code,out _)??code;
+        if(code.TrimStart().StartsWith(new string((char)96,3),StringComparison.Ordinal)||code.TrimStart().StartsWith("~~~",StringComparison.Ordinal)){
+            var block=SingleFence(code,out var tag,language);
+            if(block==null||tag!=""&&language!=null&&NormalizeLanguage(tag)!=language)
+                throw new AnswerError("代码块与所选语言不符。",needsSolution:true);
+            code=block;
+        }
         idea=idea.Trim().Replace('\r',' ').Replace('\n',' ');
         if(string.IsNullOrWhiteSpace(idea))idea=MissingIdea;
-        if(string.IsNullOrWhiteSpace(code))throw new AnswerError("请保留完整的代码。");
+        if(string.IsNullOrWhiteSpace(code)||code.Trim()=="NO_SOLUTION")
+            throw new AnswerError("千问未返回可用代码。",needsSolution:true);
         if(code.Contains("~~~")||code.Contains(new string((char)96,3))||code.Any(UnsafeCharacter)||idea.Any(UnsafeCharacter))
             throw new AnswerError("答复中有隐藏字符或多个代码块，未替换当前练习。");
         if(code.Length>MaxCode||code.Count(c=>c=='\n')>=MaxRows||code.Split('\n').Any(l=>l.Length>MaxLine))
-            throw new AnswerError("代码过长，请限制在 180 行、每行 223 字符、总计 8192 字符内。",code.Length<=32768?code:null);
-        if(idea.Length>MaxIdea)throw new AnswerError("解题思路太长，点「整理代码」可保留代码。",code);
+            throw new AnswerError("代码过长，请限制在 180 行、每行 223 字符、总计 8192 字符内。",needsSolution:true);
+        if(language!=null&&!LooksLikeCode(code,language))
+            throw new AnswerError("未识别到所选语言的解法。",needsSolution:true);
+        if(idea.Length>MaxIdea){
+            int end=MaxIdea-1;
+            if(char.IsHighSurrogate(idea[end-1]))end--;
+            idea=idea[..end]+"…";
+        }
         return new(code,idea);
     }
 }

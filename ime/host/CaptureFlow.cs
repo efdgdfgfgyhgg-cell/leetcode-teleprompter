@@ -61,9 +61,6 @@ partial class Practice {
             Notify(Standby());
         };
         SetupFollow(info);
-        ActionButton(repair,"整理代码",ReviewReply);
-        DockPanel.SetDock(repair,Dock.Right);
-        info.Children.Add(repair);
         info.Children.Add(cloudNote);
         Closing+=(_,e)=>{
             if(e.Cancel)return;
@@ -105,7 +102,7 @@ partial class Practice {
     }
     void CancelRequest(){
         requests.Cancel();
-        if(waiting){waiting=false;repair.IsEnabled=true;Notify("已取消本次显示，已发出的请求仍可能计费。");}
+        if(waiting){waiting=false;Notify("已取消本次显示，已发出的请求仍可能计费。");}
     }
     void CaptureNotice(string text,bool error=false){
         Notify(text,error);
@@ -126,6 +123,7 @@ partial class Practice {
     async Task CaptureQuestion(bool hotkey){
         if(!ready||selectingRegion||!IsEnabled)return;
         if(waiting){if(!hotkey)CancelRequest();return;}
+        var pointer=RegionPicker.PointerHandle();
         HideFollow();
         if(promptUnavailable){CaptureNotice(Standby(),true);return;}
         if(!service.Configured){CaptureNotice("请先在「千问设置」配置可用密钥，未截图。",true);return;}
@@ -137,7 +135,7 @@ partial class Practice {
             await Task.Delay(160);
             if(!IsLoaded||!ready)return;
             DwmFlush();
-            using(var picker=new RegionPicker(Forms.Screen.FromPoint(Forms.Cursor.Position).Bounds,true)){
+            using(var picker=new RegionPicker(Forms.Screen.FromPoint(Forms.Cursor.Position).Bounds,true,pointer)){
                 if(picker.ShowDialog()!=Forms.DialogResult.OK||picker.ImageBytes==null){
                     if(picker.Failure is string error)CaptureNotice(error,true);
                     else Notify("已取消框选，没有发送图片。");
@@ -159,27 +157,25 @@ partial class Practice {
     }
     async Task RequestAnswer(byte[] png,int requested){
         var token=requests.Begin();
-        waiting=true;repair.IsEnabled=false;CaptureNotice("千问正在解题…");
+        waiting=true;CaptureNotice("千问正在解题…");
         try{
             var answer=await service.Solve(png,languages[requested],extraPrompt,token);
             if(!requests.Owns(token)||!ready||requested!=language)return;
             waiting=false;
-            HoldReply(null,requested);
             AcceptAnswer(answer,requested);
             bool saved=!dirty.Contains(received.Count-1);
-            CaptureNotice(saved?"答案已就绪，切到输入框开始练习。":"答案已加载，保存失败，请检查目录权限。",!saved);
+            if(saved&&AllowFollow){
+                Notify("答案已就绪，光标提示已更新。");
+                CheckCaret();
+            }else CaptureNotice(saved?"答案已就绪，切到输入框开始练习。":"答案已加载，保存失败，请检查目录权限。",!saved);
         }catch(OperationCanceledException){
             if(requests.Owns(token))CaptureNotice("请求超时，已保留原练习。",true);
         }catch(AnswerError e){
-            if(requests.Owns(token)){
-                HoldReply(e.Reply,requested);
-                CaptureNotice("本次拍题 · "+e.Message,true);
-            }
+            if(requests.Owns(token))CaptureNotice("本次拍题 · "+e.Message,true);
         }
          catch(HttpRequestException){if(requests.Owns(token))CaptureNotice("无法连接千问北京节点，已保留原练习。",true);}
          catch(IOException){if(requests.Owns(token))CaptureNotice("接收中断，已保留原练习。",true);}
         finally{
-            repair.IsEnabled=!waiting||requests.Owns(token);
             if(requests.Owns(token)){
                 requests.Cancel();waiting=false;snap.Content=CaptureLabel;
             }

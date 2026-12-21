@@ -16,7 +16,7 @@ sealed class CloudDialog:Window {
         var wrap=new DockPanel{Margin=new Thickness(24,20,24,20)};Content=wrap;
         var head=new StackPanel();DockPanel.SetDock(head,Dock.Top);wrap.Children.Add(head);
         head.Children.Add(new TextBlock{Text="Qwen4-Max",FontSize=22,FontWeight=FontWeights.SemiBold});
-        head.Children.Add(new TextBlock{Text="松开鼠标后，选区、语言和提示词会直接发送到千问北京节点，按量计费。拖动时按 Esc 或右键取消。请勿框选私人信息。",
+        head.Children.Add(new TextBlock{Text="松开鼠标即发送选区、语言和提示词到千问北京节点。未得到可用代码时会用同一题图自动补问一次，两次调用均可能计费。拖动时按 Esc 或右键取消。请勿框选私人信息。",
             TextWrapping=TextWrapping.Wrap,LineHeight=22,Margin=new Thickness(0,8,0,14),Foreground=Practice.Muted});
         var row=new DockPanel();
         var key=new Button{Content="管理本机密钥"};
