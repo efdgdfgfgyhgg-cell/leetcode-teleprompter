@@ -35,6 +35,32 @@ inline const wchar_t* remainingRows(const Lesson& item,int line){
     return next;
 }
 
+inline int indentOf(const wchar_t* line){
+    int n=0;
+    while(line[n]==L' ')++n;
+    return n;
+}
+// Only mark leading spaces still pending at the caret. Preserve spaces in
+// expressions and string literals. Never mutate the lesson or the TSF hint.
+inline void markIndent(wchar_t (&dest)[224],const wchar_t* row,const wchar_t* tail){
+    int length=(int)wcscspn(tail,L"\n");
+    int offset=(int)wcscspn(row,L"\n")-length;
+    int indent=indentOf(row);
+    int i=0;
+    for(;i<length&&i<223;i++)dest[i]=i+offset<indent?L'·':tail[i];
+    dest[i]=0;
+}
+inline void indentLabel(wchar_t (&dest)[96],const wchar_t* row,const wchar_t* next){
+    int a=indentOf(row);
+    if(!next)swprintf(dest,96,L"本行 %d 格",a);
+    else if(*next==L'\n')swprintf(dest,96,L"本行 %d 格    下一行空行",a);
+    else {
+        int b=indentOf(next);
+        if(a==b||*row==L'\n')swprintf(dest,96,L"本行 %d 格    下一行 %d 格",a,b);
+        else swprintf(dest,96,L"本行 %d 格    下一行 %d 格（%ls %d 格）",a,b,b>a?L"进":L"退",b>a?b-a:a-b);
+    }
+}
+
 // The host publishes a comment-free Python practice copy. Apply the same
 // projection in place to the temporary TSF prefix, never to the document.
 inline unsigned pythonPrefix(wchar_t *text,unsigned n,bool& inComment){

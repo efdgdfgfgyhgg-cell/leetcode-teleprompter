@@ -27,7 +27,7 @@ partial class Practice {
     void ConfigureProtection(StackPanel bar){
         bar.Children.Add(protect);
         layer.Children.Add(glyphs);
-        glyphs.Children.Add(tail);glyphs.Children.Add(rest);glyphs.Children.Add(idea);
+        glyphs.Children.Add(tail);glyphs.Children.Add(rest);glyphs.Children.Add(idea);glyphs.Children.Add(indentHint);
         protect.IsChecked=!test;
         protect.Checked+=(_,_)=>ApplyProtection();
         protect.Unchecked+=(_,_)=>ApplyProtection();

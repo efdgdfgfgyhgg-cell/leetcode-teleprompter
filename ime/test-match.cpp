@@ -35,6 +35,15 @@ int main(){
     CHECK(l && match(*l,L"clx",3).state==Mismatch);
     CHECK(!wcscmp(match(*l,L"class Solution:\r\t",17).tail,L"def twoSum(self, nums, target):"));
     Lesson custom={0,L"python",L"Test",L"def twice(n):\n    return n * 2",L"乘二。",nullptr};
+    wchar_t guide[96],marked[224];
+    indentLabel(guide,L"            pass",L"    return n");
+    CHECK(!wcscmp(guide,L"本行 12 格    下一行 4 格（退 8 格）"));
+    markIndent(marked,L"    return n",L"  return n");
+    CHECK(!wcscmp(marked,L"··return n"));
+    markIndent(marked,L"    return n",L" n");
+    CHECK(!wcscmp(marked,L" n"));
+    markIndent(marked,L"    return n\nnext",L"    return n\nnext");
+    CHECK(!wcscmp(marked,L"····return n"));
     CHECK(remainingRows(custom,0)==nullptr);
     CHECK(remainingRows(custom,2)==nullptr);
     CHECK(!wcscmp(remainingRows(custom,1),L"    return n * 2"));

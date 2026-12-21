@@ -212,6 +212,13 @@ partial class Practice {
             protect.IsChecked=true;
             w.Show();w.Activate();w.Refresh();await Task.Delay(350);
             var region=w.RectangleToScreen(w.ClientRectangle);
+            // Avoid a floating window covering part of the test card. Move
+            // only our own fixture, never an unrelated desktop window.
+            foreach(int x in new[]{screen.Left,screen.Right-card.Width,screen.Left+(screen.Width-card.Width)/2}){
+                if(TargetArea.TryBind(w.Handle,region)!=null)break;
+                w.Left=x;w.Refresh();await Task.Delay(90);
+                region=w.RectangleToScreen(w.ClientRectangle);
+            }
             int count=received.Count;
             bool cancel=true,safe=false,preview=false;
             bool arrow=false,beam=false,drag=false;
@@ -337,7 +344,7 @@ partial class Practice {
             bool align=Math.Abs(x-pos.X)<=2&&Math.Abs(y-pos.Y)<=2&&
                 (restText==""?iy>y:Math.Abs(rx-start.Left)<=2&&Math.Abs(ry-pos.Bottom)<=2&&iy>=ry+rest.ActualHeight-1);
             bool pass=sample.phase==Phase.Match&&sample.tail==tailText&&tail.Text==tailText&&
-                rest.Text==restText&&idea.Text==tip&&sample.idea==tip[2..]&&editor.IsKeyboardFocused&&
+                rest.Text==IndentGuide.Mark(restText)&&idea.Text==tip&&sample.idea==tip[2..]&&editor.IsKeyboardFocused&&
                 editor.Text==typed&&align&&rest.Background==null&&!layer.IsHitTestVisible;
             report.Add(name,sample,pass,Math.Round((pos.TopLeft-new Point(x,y)).Length,2));
             if(visual)SnapshotPractice(name);
@@ -360,8 +367,13 @@ partial class Practice {
         await AssertView("whole-next","def twice(n):\r\n    ret","urn n * 2","","# 将输入乘以二。");
         Set("def twice(n):\r\n    # double it\r\n    ret");
         await AssertView("whole-next-comment","def twice(n):\r\n    # double it\r\n    ret","urn n * 2","","# 将输入乘以二。");
+        Set("def twice(n):\r\n  ");await Task.Delay(230);
+        report.Add("visible-spaces",Refresh(),tail.Text=="··return n * 2"&&indentHint.Text=="本行 4 格，还差 2 格"&&
+            editor.Text=="def twice(n):\r\n  "&&Code=="def twice(n):\n    return n * 2");
+        Set("def twice(n):\r\n        ");await Task.Delay(230);
+        report.Add("over-indent",Refresh(),tail.Text=="return n * 2"&&indentHint.Text=="本行 4 格，退 4 格");
         Set("def twiX");await Task.Delay(200);
-        report.Add("custom-wrong",Refresh(),rest.Text==""&&tail.Text==""&&idea.Text==""&&editor.Text=="def twiX");
+        report.Add("custom-wrong",Refresh(),rest.Text==""&&tail.Text==""&&idea.Text==""&&indentHint.Text==""&&editor.Text=="def twiX");
         Set("def tw");editor.Select(2,2);await Task.Delay(180);
         report.Add("custom-selected",Refresh(),rest.Text==""&&tail.Text=="");
         Set("def tw");Toggle();await Task.Delay(180);
@@ -377,7 +389,7 @@ partial class Practice {
         AcceptAnswer(new Answer("def count(answer):\n"+many,"重复累加。"),0);
         await Task.Delay(260);
         Refresh();UpdateLayout();
-        report.Add("long-answer-scroll",Refresh(),rest.Text==many&&scroll.ScrollableHeight>1200&&editor.Text.Length==0);
+        report.Add("long-answer-scroll",Refresh(),rest.Text==IndentGuide.Mark(many)&&scroll.ScrollableHeight>1200&&editor.Text.Length==0);
         Set("def count(answer):\r\n"+string.Join("\r\n",Enumerable.Repeat("    answer = answer + 1",126))+"\r\n    ret");
         await Task.Delay(420);
         report.Add("long-input-tsf",Refresh(),Refresh().phase==Phase.Match&&tail.Text=="urn answer"&&editor.Text.Length>2304);

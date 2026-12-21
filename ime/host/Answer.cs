@@ -13,7 +13,7 @@ sealed record Answer(string Code,string Idea);
 sealed class AnswerError(string message,bool needsSolution=false):Exception(message){
     internal bool NeedsSolution {get;}=needsSolution;
 }
-sealed record Preview(string Tail,string More,int Line) {
+sealed record Preview(string Tail,string More,int Line,IndentGuide Guide) {
     internal static string Normalize(string text)=>text.Replace("\r\n","\n").Replace('\r','\n').Replace("\t","    ");
     internal static string Prefix(string text,bool python){
         var normalized=Normalize(text);
@@ -26,11 +26,22 @@ sealed record Preview(string Tail,string More,int Line) {
             prefix=PythonComments.Strip(prefix,out bool inComment);
             if(inComment)return null;
         }
-        if(prefix.Length>=code.Length||!code.StartsWith(prefix,StringComparison.Ordinal))return null;
-        int nl=code.IndexOf('\n',prefix.Length);
-        var first=nl<0?code[prefix.Length..]:code[prefix.Length..nl];
+        int start=prefix.LastIndexOf('\n')+1;
+        if(start>=code.Length||!code.AsSpan().StartsWith(prefix.AsSpan(0,start),StringComparison.Ordinal))return null;
+        int row=prefix.Count(c=>c=='\n');
+        var rows=code.Split('\n');
+        var line=prefix[start..];
+        int entered=IndentGuide.Leading(line),target=IndentGuide.Leading(rows[row]);
+        var guide=IndentGuide.For(rows,row,entered,line.Length==entered);
+        // A misplaced indent may show a correction, but cannot complete a line.
+        var body=line.AsSpan(entered);
+        if(!rows[row].AsSpan(target).StartsWith(body,StringComparison.Ordinal))return null;
+        int offset=line.Length==entered?Math.Min(entered,target):target+body.Length;
+        var first=rows[row][offset..];
+        if(first.Length==0&&row==rows.Length-1&&!guide.Correction)return null;
+        int nl=code.IndexOf('\n',start);
         var more=whole&&nl>=0?code[(nl+1)..]:"";
-        return new(first,more,prefix.Count(c=>c=='\n'));
+        return new(first,more,row,guide);
     }
 }
 

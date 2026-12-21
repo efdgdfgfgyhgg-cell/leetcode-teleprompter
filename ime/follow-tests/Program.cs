@@ -84,6 +84,7 @@ static partial class FollowChecks {
             Check(empty?.Match.Text.StartsWith("class Solution:")==true,kind+" empty");
             var first=await Step("prefix");
             Check(first?.Match.Text.StartsWith("ass Solution:")==true,kind+" prefix");
+            Check(first?.Match.Guide?.Label=="本行 0 格    下一行 4 格（进 4 格）",kind+" visible next indent");
             if(first!=null){
                 var baseline=SamplePixels(hwnd,first.Caret);
                 bool shown=popup.Display(first,"演示题，仅在本机显示。");
@@ -141,6 +142,8 @@ static partial class FollowChecks {
         Check(motion.Move(mid,Sample,false)?.Text=="lass Solution:","backspace reverses progress");
         var nl=new Rectangle(100,241,2,25);
         Check(motion.Move(nl,Sample,false) is {Row:1,Text:"    def twice(n):"},"new line follows automatically");
+        Check(motion.Move(nl,Sample,false)?.Guide is {Pending:4,Label:"本行 4 格    下一行 8 格（进 4 格）"},
+            "position-only hints include target indentation");
         Check(motion.Move(new Rectangle(121,241,2,25),Sample,false)?.Text=="def twice(n):","multi-space indentation");
         var finder=new ClientCaret();
         Check(finder.Observe(new(),0).IsEmpty&&finder.Observe(new(){start},500).IsEmpty,"ignore a single static edge");

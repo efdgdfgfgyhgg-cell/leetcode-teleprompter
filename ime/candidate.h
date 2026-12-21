@@ -119,10 +119,15 @@ static HFONT editorFont(int height){
     return CreateFontIndirectW(&lf);
 }
 static bool drawGhost(RECT caret,RECT client){
-    auto text=state.hint.tail;
+    auto current=state.hint.line==1?lesson->code:remainingRows(*lesson,state.hint.line-1);
+    if(!current)return false;
+    wchar_t text[224],guide[96];
+    markIndent(text,current,state.hint.tail);
+    auto next=remainingRows(*lesson,state.hint.line);
+    indentLabel(guide,current,next);
     int len=lstrlenW(text);
     int line=caret.bottom-caret.top;
-    auto more=full?remainingRows(*lesson,state.hint.line):nullptr;
+    auto more=full?next:nullptr;
     // The next line begins at the document margin, including its own indent.
     // It must not inherit the horizontal offset of the current typed prefix.
     LONG origin=caret.left,extraLeft=0;
@@ -144,8 +149,8 @@ static bool drawGhost(RECT caret,RECT client){
     HGDIOBJ oldFont=font?SelectObject(dc,font):nullptr;
     SIZE extent{};
     GetTextExtentPoint32W(dc,text,len,&extent);
-    wchar_t comment[190]={};
-    swprintf(comment,ARRAYSIZE(comment),L"%ls %ls",!wcscmp(lesson->language,L"python")?L"#":L"//",state.hint.idea);
+    wchar_t comment[288]={};
+    swprintf(comment,ARRAYSIZE(comment),L"%ls\n%ls %ls",guide,!wcscmp(lesson->language,L"python")?L"#":L"//",state.hint.idea);
     int size=MulDiv(14,GetDpiForWindow(control),96);
     HFONT hintFont=CreateFontW(-size,0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,
                              DEFAULT_PITCH,L"Microsoft YaHei UI");
@@ -189,7 +194,10 @@ static bool drawGhost(RECT caret,RECT client){
         TextOutW(dc,caret.left-origin,offset,text,len);
         for(int row=1;row<count&&more;row++){
             int n=(int)wcscspn(more,L"\n");
-            if(n)TextOutW(dc,extraLeft,offset+line*row,more,n);
+            if(n){
+                markIndent(text,more,more);
+                TextOutW(dc,extraLeft,offset+line*row,text,lstrlenW(text));
+            }
             more=more[n]?more+n+1:nullptr;
         }
         if(hintFont&&h>tipRect.top){

@@ -30,6 +30,8 @@ partial class Practice : Window {
     readonly ScrollViewer scroll=new(){VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
         HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,Focusable=false};
     readonly TextBlock tail=GrayText(),rest=GrayText();
+    readonly TextBlock indentHint=new(){FontSize=14,FontWeight=FontWeights.SemiBold,FontFamily=new FontFamily("Microsoft YaHei UI")};
+    static readonly Brush IndentNormal=ColorOf("#376492"),IndentWarning=ColorOf("#AE4815");
     static TextBlock GrayText()=>new(){Foreground=ColorOf("#90969F"),FontFamily=new FontFamily("Consolas"),FontSize=19,
         TextWrapping=TextWrapping.NoWrap,LineStackingStrategy=LineStackingStrategy.BlockLineHeight};
     readonly TextBlock idea=new(){Foreground=ColorOf("#558475"),FontSize=15,TextWrapping=TextWrapping.Wrap};
@@ -236,7 +238,7 @@ partial class Practice : Window {
         if(IsActive)editor.Focus();
         force=true;HidePrompt();
     }
-    void HidePrompt(){tail.Text=rest.Text=idea.Text="";layer.MinWidth=0;layer.MinHeight=0;}
+    void HidePrompt(){tail.Text=rest.Text=idea.Text=indentHint.Text="";layer.MinWidth=0;layer.MinHeight=0;}
     Snapshot Refresh(){
         var s=Native.Read(force||++tick%10==0);
         force=false;
@@ -255,10 +257,12 @@ partial class Practice : Window {
                 if(local)pos=client.TopLeft;
                 Canvas.SetLeft(tail,pos.X);Canvas.SetTop(tail,pos.Y);
                 tail.LineHeight=rest.LineHeight=Math.Max(1,client.Height);
-                tail.Text=local?expected:s.tail;
+                tail.Text=IndentGuide.Mark(local?expected:s.tail,preview.Guide.Pending);
+                indentHint.Text=preview.Guide.Label;
+                indentHint.Foreground=preview.Guide.Correction?IndentWarning:IndentNormal;
                 var start=editor.GetRectFromCharacterIndex(editor.GetCharacterIndexFromLineIndex(editor.LineCount-1));
                 var left=start.IsEmpty?0:start.Left;
-                rest.Text=preview.More;
+                rest.Text=IndentGuide.Mark(preview.More);
                 Canvas.SetLeft(rest,left);Canvas.SetTop(rest,client.Bottom);
                 int row=preview.Line;
                 string tip=ActiveAnswer?.Idea??(language==0&&row<bank[index].steps.Length?bank[index].steps[row]:bank[index].idea);
@@ -266,9 +270,13 @@ partial class Practice : Window {
                 idea.MaxWidth=Math.Max(100,scroll.ViewportWidth-22);
                 var infinite=new Size(double.PositiveInfinity,double.PositiveInfinity);
                 tail.Measure(infinite);rest.Measure(infinite);idea.Measure(infinite);
+                indentHint.Measure(infinite);
+                double guideLeft=pos.X+tail.DesiredSize.Width+16;
+                Canvas.SetLeft(indentHint,guideLeft);
+                Canvas.SetTop(indentHint,client.Top+Math.Max(0,(client.Height-indentHint.DesiredSize.Height)/2));
                 double y=client.Bottom+5+(rest.Text.Length==0?0:rest.DesiredSize.Height);
                 Canvas.SetLeft(idea,left);Canvas.SetTop(idea,y);
-                layer.MinWidth=Math.Ceiling(Math.Max(left+rest.DesiredSize.Width,pos.X+tail.DesiredSize.Width))+6;
+                layer.MinWidth=Math.Ceiling(Math.Max(left+rest.DesiredSize.Width,guideLeft+indentHint.DesiredSize.Width))+6;
                 layer.MinHeight=Math.Ceiling(y+idea.DesiredSize.Height)+8;
                 if(Protected)AlignHints();
             }

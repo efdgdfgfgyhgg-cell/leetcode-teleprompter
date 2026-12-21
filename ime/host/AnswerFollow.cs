@@ -1,8 +1,46 @@
 using System;
 using System.Linq;
 
+// Counts and dots belong to the overlay only. Never pass decorated text back
+// into matching, saved answers, TSF or the focused application.
+sealed record IndentGuide(string Label,int Pending,bool Correction) {
+    internal static int Leading(string line)=>line.Length-line.AsSpan().TrimStart().Length;
+    internal static IndentGuide For(string[] rows,int row,int? entered,bool atMargin){
+        var source=rows[row];
+        int target=Leading(source);
+        bool blank=source.Length==target;
+        int delta=target-(entered??target);
+        bool correction=!blank&&(delta<0||delta>0&&!atMargin);
+        string label=blank?"本行空行":$"本行 {target} 格";
+        if(!blank&&delta!=0)
+            label+=atMargin?(delta>0?$"，还差 {delta} 格":$"，退 {-delta} 格")
+                :(delta>0?$"，行首少 {delta} 格":$"，行首多 {-delta} 格");
+        if(row+1<rows.Length){
+            var next=rows[row+1];
+            int count=Leading(next);
+            label+=count==next.Length?"    下一行空行":$"    下一行 {count} 格";
+            if(!blank&&count<next.Length&&count!=target)
+                label+=count>target?$"（进 {count-target} 格）":$"（退 {target-count} 格）";
+        }
+        return new(label,atMargin?Math.Max(0,delta):0,correction);
+    }
+    internal static string Mark(string text,int first=int.MaxValue){
+        if(text.Length==0)return text;
+        char[]? dots=null;
+        int left=first;
+        for(int i=0;i<text.Length;i++){
+            if(text[i]=='\n'){left=int.MaxValue;continue;}
+            if(text[i]!=' '){left=0;continue;}
+            if(left<=0)continue;
+            dots??=text.ToCharArray();
+            dots[i]='·';left--;
+        }
+        return dots==null?text:new string(dots);
+    }
+}
+
 // Match only the text immediately preceding the caret. Return reference text, never editor text.
-sealed record FollowMatch(int Row,string Text) {
+sealed record FollowMatch(int Row,string Text,IndentGuide? Guide=null) {
     internal const int Limit=768;
     internal static FollowMatch? Find(string code,string before,bool whole,bool python=false){
         if(before.Length>Limit)return null;
@@ -33,11 +71,13 @@ sealed record FollowMatch(int Row,string Text) {
         }
         if(best<0||tie)return null;
         string current=rows[best];
-        string tail=current.StartsWith(line,StringComparison.Ordinal)?current[line.Length..]:
+        int entered=IndentGuide.Leading(line);
+        var guide=IndentGuide.For(rows,best,entered,entered==line.Length);
+        string tail=entered==line.Length?current[Math.Min(entered,IndentGuide.Leading(current))..]:
             current.TrimStart()[line.TrimStart().Length..];
-        if(tail.Length==0&&best==rows.Length-1)return null;
+        if(tail.Length==0&&best==rows.Length-1&&!guide.Correction)return null;
         if(tail.Trim().Length==0)tail="↵";
         if(whole&&best+1<rows.Length)tail+="\n"+string.Join("\n",rows.Skip(best+1).Take(9));
-        return new(best,tail);
+        return new(best,tail,guide);
     }
 }

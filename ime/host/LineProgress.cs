@@ -52,6 +52,10 @@ sealed class LineProgress {
         if(tail.Length==0&&row==rows.Length-1)return null;
         if(string.IsNullOrWhiteSpace(tail))tail="↵";
         if(whole&&row+1<rows.Length)tail+="\n"+string.Join("\n",rows.Skip(row+1).Take(9));
-        return new FollowMatch(row,tail);
+        // Geometry alone cannot confirm how many spaces the editor inserted.
+        var guide=IndentGuide.For(rows,row,null,false) with {
+            Pending=Math.Max(0,IndentGuide.Leading(rows[row])-column)
+        };
+        return new FollowMatch(row,tail,guide);
     }
 }

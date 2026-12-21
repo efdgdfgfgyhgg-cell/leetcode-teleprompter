@@ -91,7 +91,36 @@ static class Checks {
         var cpp=SavedAnswer.Create(2,new Answer("#include <vector>\nint test() { return 1; }","test"));
         Check(cpp.PracticeSolution==cpp.Solution&&Preview.Prefix("#include",false)=="#include","preprocessor directives untouched");
     }
+    static void IndentChecks(){
+        const string first="def f():\n    if a:\n        if b:\n";
+        const string code=first+"            return 'a b'\n    return 0";
+        var nested=Preview.For(code,first+"\t\t",true,true)!;
+        Check(nested.Guide.Label=="本行 12 格，还差 4 格    下一行 4 格（退 8 格）"&&nested.Guide.Pending==4,
+            "nested indent and two-level dedent");
+        Check(IndentGuide.Mark(nested.Tail,nested.Guide.Pending)=="····return 'a b'"&&
+            IndentGuide.Mark(nested.More)=="····return 0","mark only pending spaces");
+        var projected=FollowMatch.Find(code,first+"        ",true,true)!;
+        Check(projected.Guide==nested.Guide&&IndentGuide.Mark(projected.Text,projected.Guide!.Pending)=="····return 'a b'\n····return 0",
+            "caret and practice indent match");
+        var partial=Preview.For(code,first+"            return",false,true)!;
+        Check(IndentGuide.Mark(partial.Tail,partial.Guide.Pending)==" 'a b'"&&partial.Guide.Label.Contains("退 8 格"),
+            "do not dot an expression space");
+        var last=first+"            return 'a b'\n";
+        foreach(var prefix in new[]{"            ","\t\t\t"}){
+            var over=Preview.For(code,last+prefix,false,true)!;
+            Check(over.Guide.Correction&&over.Guide.Label=="本行 4 格，退 8 格"&&over.Tail=="return 0"&&
+                FollowMatch.Find(code,last+prefix,false,true)?.Guide==over.Guide,"auto indent overrun");
+        }
+        Check(FollowMatch.Find(code,last+"  r",false,true)?.Guide?.Label=="本行 4 格，行首少 2 格","under-indented typed line");
+        var wrong=SavedAnswer.Create(0,new Answer(code,"test")) with {Draft=last+"        return 0"};
+        Check(Preview.For(code,last+"    x",false,true)==null&&!wrong.Completed,
+            "wrong body still pauses and a wrong indent never completes the exercise");
+        Check(Preview.For("if a:\n    pass\nx = 1","if a:\n    pass",false,true)?.Guide.Label.Contains("下一行 0 格（退 4 格）")==true,
+            "dedent to first column");
+        Check(Preview.For("a\n\n    b","a",false)?.Guide.Label.EndsWith("下一行空行")==true,"blank line announcement");
+    }
     static async Task Offline(){
+        IndentChecks();
         CommentChecks();
         var png=Card();
         var fake=new Reply(Valid);

@@ -16,6 +16,8 @@ sealed class FollowWindow : Window {
     [DllImport("user32.dll",EntryPoint="SetWindowLongW")] static extern int SetStyle(nint h,int n,int style);
     const int Passive=0x08000000|0x00000020|0x00000080; // no activation, click through, tool window
     readonly TextBlock code=new(){FontFamily=new FontFamily("Consolas"),FontSize=17,Foreground=Brushes.Gainsboro,TextWrapping=TextWrapping.Wrap};
+    readonly TextBlock indent=new(){FontFamily=new FontFamily("Microsoft YaHei UI"),FontSize=14,
+        FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,0,0,5),TextWrapping=TextWrapping.Wrap};
     readonly TextBlock tip=new(){FontFamily=new FontFamily("Microsoft YaHei UI"),FontSize=13,Foreground=Brushes.PaleTurquoise,
         Margin=new Thickness(0,6,0,0),TextWrapping=TextWrapping.Wrap};
     readonly Border panel;
@@ -27,7 +29,7 @@ sealed class FollowWindow : Window {
         ResizeMode=ResizeMode.NoResize;ShowActivated=false;ShowInTaskbar=false;Focusable=false;
         IsHitTestVisible=false;Topmost=true;Width=Height=1;
         var stack=new StackPanel();
-        stack.Children.Add(code);stack.Children.Add(tip);
+        stack.Children.Add(indent);stack.Children.Add(code);stack.Children.Add(tip);
         Content=panel=new Border{Child=stack,CornerRadius=new CornerRadius(7),Padding=new Thickness(13,9,13,10),
             Background=new SolidColorBrush(Color.FromArgb(245,26,38,56)),BorderThickness=new Thickness(1),
             BorderBrush=new SolidColorBrush(Color.FromRgb(70,98,125)),ClipToBounds=true};
@@ -37,7 +39,7 @@ sealed class FollowWindow : Window {
     }
     internal void Clear(){
         if(IsVisible)Hide();
-        code.Text=tip.Text="";
+        indent.Text=code.Text=tip.Text="";
     }
     internal bool Display(CaretHint hint,string explanation){
         if(!Safe){Clear();return false;}
@@ -48,9 +50,14 @@ sealed class FollowWindow : Window {
         double width=Math.Min(660,screen.Width/scale-20);
         double height=Math.Min(370,screen.Height/scale*0.45);
         if(width<100||height<110){Clear();return true;}
-        code.Text=hint.Match.Text;tip.Text=explanation;
+        var guide=hint.Match.Guide;
+        indent.Visibility=guide==null?Visibility.Collapsed:Visibility.Visible;
+        indent.Text=guide?.Label??"";
+        indent.Foreground=guide?.Correction==true?Brushes.PeachPuff:Brushes.LightSkyBlue;
+        code.Text=guide==null?hint.Match.Text:IndentGuide.Mark(hint.Match.Text,guide.Pending);
+        tip.Text=explanation;
         tip.MaxWidth=Math.Min(width-30,448);
-        code.MaxHeight=height-78;
+        code.MaxHeight=Math.Max(26,height-(guide==null?78:104));
         panel.Measure(new Size(width,height));
         int w=(int)Math.Ceiling(panel.DesiredSize.Width*scale),h=(int)Math.Ceiling(panel.DesiredSize.Height*scale);
         int x=Math.Clamp(c.Left-8,screen.Left+4,screen.Right-w-4);
