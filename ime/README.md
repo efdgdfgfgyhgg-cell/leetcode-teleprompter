@@ -61,7 +61,25 @@ try {
 
 单独运行 `Checks.exe --cloud-card` 会用本机密钥把程序生成的固定练习题卡发给千问，可能计费。请勿向公开仓库提交任何真实凭据或测试输出。
 
+### 跨软件候选框测试
+
+运行下列命令会启动独立的模拟编辑器，分别测试 WinForms 和 WPF。测试时请保持测试窗口在前台。测试只比较候选框所在区域内的像素，不保存截图，也不请求云端服务。
+
+```powershell
+dotnet build .\ime\follow-tests\FollowChecks.csproj -c Release --configfile .\ime\offline.config -o .\ime\obj\follow-checks
+.\ime\obj\follow-checks\FollowChecks.exe
+```
+
+关闭主程序后执行快捷键测试。第一条检查默认设置，第二条使用已有的本机设置。测试期间会短暂注册快捷键，验证冲突回滚、重新绑定和释放，不模拟按键或触发拍题。
+
+```powershell
+.\ime\obj\follow-checks\FollowChecks.exe --keys
+.\ime\obj\follow-checks\FollowChecks.exe --keys .\ime\.private\hotkeys.local.json
+```
+
 ## 代码入口
+
+- `host/Hotkeys.cs` 和 `host/ShortcutSettings.cs` 管理按键注册与本机设置，`host/FollowMode.cs` 管理浮窗和轮询，`CaretReader.cs` 通过系统辅助功能接口取得光标和有限上下文，`AnswerFollow.cs` 匹配参考代码，`FollowWindow.cs` 管理独立受保护候选框。
 
 - [Program.cs](host/Program.cs) 和 [PrivateHints.cs](host/PrivateHints.cs) 负责主窗口、光标对齐与提示层。
 - [CaptureFlow.cs](host/CaptureFlow.cs)、[AnswerRegion.cs](host/AnswerRegion.cs) 和 [Answer.cs](host/Answer.cs) 处理截图、选区检查、请求和响应校验。

@@ -36,15 +36,15 @@ partial class Practice : Window {
     readonly TextBlock status=new(){Foreground=ColorOf("#546275"),FontSize=13,VerticalAlignment=VerticalAlignment.Center};
     readonly Button prompt=new();
     readonly Button mode=new();
-    readonly List<(Answer item,int lang)> received=new();
+    readonly List<SavedAnswer> received=new();
     readonly AnswerRuns requests=new();
     AnswerSession? publication;
     bool whole,selecting;
     readonly DispatcherTimer timer=new(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(20)};
     readonly bool test,profile;
-    bool started,on=true,force=true,ready;
+    bool started,on=true,force=true,ready,followAtLaunch;
     int tick,index,language;
-    Answer? ActiveAnswer=>index<bank.Length?null:received[index-bank.Length].item;
+    Answer? ActiveAnswer=>index<bank.Length?null:received[index-bank.Length].Solution;
     int Id=>index<bank.Length?bank[index].id:0;
     string Code=>ActiveAnswer?.Code??bank[index].code[languages[language]];
     string Sample=>string.Join("\r\n",bank[0].code["python"].Split('\n').Take(4))+"\r\n            need = ta";
@@ -55,7 +55,7 @@ partial class Practice : Window {
     }
     public Practice(bool check,bool tryProfile,bool resume){
         test=check;profile=tryProfile;
-        Width=998;Height=640;MinWidth=870;MinHeight=432;Title="手敲练习   /   灰字与思路";
+        Width=998;Height=640;MinWidth=870;MinHeight=432;Title="手敲练习   /   自动跟随";
         WindowStartupLocation=WindowStartupLocation.CenterScreen;
         Background=ColorOf("#F2F5F8");FontFamily=new FontFamily("Microsoft YaHei UI");FontSize=14;
         var layout=new DockPanel{Background=Background,Margin=new Thickness(24,20,24,18)};Content=layout;
@@ -66,6 +66,7 @@ partial class Practice : Window {
         cmd.Children.Add(ActionButton(new Button(),"示例",LoadSample));
         cmd.Children.Add(ActionButton(new Button(),"输入法练习",()=>OpenExternal(false)));
         cmd.Children.Add(ActionButton(new Button(),"记事本",()=>OpenExternal(true)));
+        cmd.Children.Add(ActionButton(library,"我的拍题",OpenLibrary));
         top.Children.Add(new TextBlock{Text="手敲练习",FontWeight=FontWeights.SemiBold,FontSize=23,Foreground=ColorOf("#172132")});
         var menu=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(0,0,0,16)};
         DockPanel.SetDock(menu,Dock.Top);layout.Children.Add(menu);
@@ -75,12 +76,13 @@ partial class Practice : Window {
             box.Padding=new Thickness(9,5,9,5);box.Margin=new Thickness(0,0,10,0);box.SelectedIndex=0;
             menu.Children.Add(box);box.SelectionChanged+=(_,_)=>Switch();
         }
-        menu.Children.Add(ActionButton(mode,"F9   切为整段",ToggleWhole));
+        menu.Children.Add(ActionButton(mode,"切为整段",ToggleWhole));
         mode.ToolTip="切换为整段灰字，不写入正文";
-        menu.Children.Add(ActionButton(prompt,"F6   隐藏提示",Toggle));
+        menu.Children.Add(ActionButton(prompt,"隐藏提示",Toggle));
         var bottom=new StackPanel{Margin=new Thickness(0,13,0,0)};
         DockPanel.SetDock(bottom,Dock.Bottom);layout.Children.Add(bottom);
-        bottom.Children.Add(status);
+        SetupKeys(bottom);
+        InitializeHistory();
         SetupCapture(cmd,bottom);
         var surface=new Grid{ClipToBounds=true};
         scroll.Content=surface;
@@ -91,7 +93,7 @@ partial class Practice : Window {
         scroll.ScrollChanged+=(_,_)=>force=true;
         InputMethod.SetIsInputMethodEnabled(editor,true);
         editor.LostKeyboardFocus+=(_,_)=>HidePrompt();
-        editor.TextChanged+=(_,_)=>{HidePrompt();force=true;};
+        editor.TextChanged+=(_,_)=>{HidePrompt();force=true;TrackDraft();};
         editor.SelectionChanged+=(_,_)=>{HidePrompt();force=true;};
         editor.GotKeyboardFocus+=(_,_)=>force=true;
         editor.AddHandler(ScrollViewer.ScrollChangedEvent,new ScrollChangedEventHandler((_,_)=>force=true));
@@ -103,8 +105,7 @@ partial class Practice : Window {
             force=true;
         },DispatcherPriority.Input);
         PreviewKeyDown+=(_,e)=>{
-            if(e.Key==Key.F6){Toggle();e.Handled=true;}
-            if(e.Key==Key.F9){if(!e.IsRepeat)ToggleWhole();e.Handled=true;}
+            if(LocalKey(e)){e.Handled=true;return;}
             if(e.Key==Key.Enter&&editor.IsKeyboardFocused&&editor.CaretIndex==editor.Text.Length&&
                editor.SelectionLength==0&&Keyboard.Modifiers==ModifierKeys.None){
                 string prefix=Preview.Normalize(editor.Text)+"\n";
@@ -115,9 +116,6 @@ partial class Practice : Window {
                     editor.SelectedText="\r\n"+new string(' ',indent);
                     editor.CaretIndex=editor.Text.Length;editor.ScrollToEnd();e.Handled=true;
                 }
-            }
-            if(e.Key is Key.F7 or Key.F8){
-                question.SelectedIndex=(index+question.Items.Count+(e.Key==Key.F7?-1:1))%question.Items.Count;e.Handled=true;
             }
         };
         DataObject.AddPastingHandler(editor,(_,e)=>e.CancelCommand());editor.AllowDrop=false;
@@ -135,8 +133,11 @@ partial class Practice : Window {
                     editor.Focus();
                 }
                 if(resume)Set(string.Join("\r\n",Code.Split('\n').Take(2))+"\r\n        ");
-                Native.Start(new WindowInteropHelper(this).Handle,Id,language,profile);
+                // PracticeStart requires a built-in ID. ApplyProtection immediately
+                // publishes the restored custom answer via PracticeUseAnswer.
+                Native.Start(new WindowInteropHelper(this).Handle,ActiveAnswer==null?Id:bank[0].id,language,profile);
                 ready=true;ApplyProtection();timer.Start();
+                if(!test&&followAtLaunch)follow.IsChecked=true;
                 if(test)await Test();
             }catch(Exception ex){
                 if(test){new Report().Save("wpf.json",ex.ToString());Close();}
@@ -148,21 +149,26 @@ partial class Practice : Window {
     void Switch(){
         if(selecting||question.SelectedIndex<0||lang.SelectedIndex<0)return;
         CancelRequest();
-        drafts[(index,language)]=editor.Text;
+        if(repair.Visibility!=Visibility.Visible&&!selectingRegion)Notify(Standby());
+        FlushHistory();
+        if(index<bank.Length)drafts[(index,language)]=editor.Text;
         selecting=true;
         if(index==question.SelectedIndex&&index>=bank.Length&&lang.SelectedIndex!=language)question.SelectedIndex=0;
         index=question.SelectedIndex;
-        if(index>=bank.Length)lang.SelectedIndex=received[index-bank.Length].lang;
-        language=lang.SelectedIndex;selecting=false;
-        Set(drafts.GetValueOrDefault((index,language),""));
+        if(index>=bank.Length)lang.SelectedIndex=received[index-bank.Length].Language;
+        language=lang.SelectedIndex;
+        Set(index>=bank.Length?received[index-bank.Length].Draft:drafts.GetValueOrDefault((index,language),""));
+        selecting=false;
+        if(editor.Text.Length>0)editor.ScrollToEnd();
         Publish();
     }
     void AcceptAnswer(Answer answer,int langId){
-        received.Add((answer,langId));
-        question.Items.Add($"千问  {received.Count}    ·    {lang.Items[langId]}    ·    {answer.Code.Split('\n').Length} 行");
+        AddEntry(SavedAnswer.Create(langId,answer));
+        dirty.Add(received.Count-1);
         question.SelectedIndex=question.Items.Count-1;
     }
     void Publish(){
+        HideFollow();
         if(ready){
             if(ActiveAnswer is {} answer)Native.Select(answer,language,on);
             else Native.Select(Id,language,on);
@@ -172,14 +178,18 @@ partial class Practice : Window {
     }
     void ToggleWhole(){
         whole=!whole;
-        mode.Content=whole?"F9   切为逐行":"F9   切为整段";
-        mode.ToolTip=whole?"切换为逐行灰字":"切换为整段灰字，不写入正文";
+        if(!test&&!history.SetWhole(whole))Notify("显示模式未能保存，本次切换仍有效。",true);
+        ShowMode();
+        Publish();if(IsActive)editor.Focus();HidePrompt();
+    }
+    void ShowMode(){
+        mode.Content=whole?"切为逐行":"切为整段";
+        mode.ToolTip=$"{KeyName(CommandKey.Mode)} / {KeyName(CommandKey.AlternateMode)} 切换逐行和整段灰字";
         mode.Foreground=ColorOf(whole?"#194E98":"#30394B");
         mode.FontWeight=whole?FontWeights.SemiBold:FontWeights.Normal;
-        Publish();editor.Focus();HidePrompt();
     }
     void Set(string text){
-        editor.Text=text;editor.CaretIndex=text.Length;editor.Focus();scroll.ScrollToTop();scroll.ScrollToLeftEnd();
+        editor.Text=text;editor.CaretIndex=text.Length;if(IsActive)editor.Focus();scroll.ScrollToTop();scroll.ScrollToLeftEnd();
         force=true;
     }
     void OpenExternal(bool notepad){
@@ -221,9 +231,10 @@ partial class Practice : Window {
         Set(Sample);
     }
     void Toggle(){
-        on=!on;prompt.Content=on?"F6   隐藏提示":"F6   显示提示";
+        on=!on;prompt.Content=on?"隐藏提示":"显示提示";
         Publish();
-        editor.Focus();force=true;HidePrompt();
+        if(IsActive)editor.Focus();
+        force=true;HidePrompt();
     }
     void HidePrompt(){tail.Text=rest.Text=idea.Text="";layer.MinWidth=0;layer.MinHeight=0;}
     Snapshot Refresh(){
@@ -265,8 +276,8 @@ partial class Practice : Window {
         string modeName=whole?"整段":"逐行";
         string current=!on?"提示已暂停":Protected&&!privateReady?"保护不可用，已暂停":ActiveAnswer!=null?"千问回答":"本地题库";
         string details=on&&s.phase==Phase.Mismatch?"输入与答案不一致，修正后继续":
-            on&&s.phase==Phase.Complete?"已完成当前答案":"F7 / F8 切题";
-        status.Text=$"{current}    ·    {modeName}灰字    ·    {details}    ·    草稿仅本次保留";
+            on&&s.phase==Phase.Complete?"已完成当前答案":$"{KeyName(CommandKey.Previous)} / {KeyName(CommandKey.Next)} 切题";
+        status.Text=$"{current}    ·    {modeName}灰字    ·    {details}    ·    {SaveStatus()}";
         return s;
     }
     async Task Test(){
@@ -342,6 +353,10 @@ partial class Practice : Window {
         finally{timer.Stop();ready=false;report.Save("wpf.json",problem);Close();}
     }
     [STAThread]static void Main(string[] args){
+        // The named event is both a session-wide instance guard and a wake-up signal.
+        using var wake=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.AutoReset,
+            args.Contains("--check")?null:@"Local\LeetcodeTeleprompter.Practice",out bool first);
+        if(!first){wake.Set();return;}
         if(args.Contains("--rich")){
             System.Windows.Forms.Application.SetHighDpiMode(System.Windows.Forms.HighDpiMode.PerMonitorV2);
             System.Windows.Forms.Application.Run(new RichDemo(args.Contains("--check"),!args.Contains("--manual")));
@@ -349,8 +364,20 @@ partial class Practice : Window {
         }
         var a=new Application();
         a.Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("/Practice;component/Controls.xaml",UriKind.Relative)});
-        a.Run(new Practice(args.Contains("--check"),args.Contains("--profile"),args.Contains("--resume")){
-            cloudCard=args.Contains("--check")&&args.Contains("--cloud-card")
-        });
+        var main=new Practice(args.Contains("--check"),args.Contains("--profile"),args.Contains("--resume")){
+            cloudCard=args.Contains("--check")&&args.Contains("--cloud-card"),
+            followAtLaunch=args.Contains("--follow")
+        };
+        if(!main.test&&args.Contains("--latest-capture")&&main.received.Count>0)
+            main.question.SelectedIndex=main.question.Items.Count-1;
+        var listener=System.Threading.ThreadPool.RegisterWaitForSingleObject(wake,(_,_)=>{
+            main.Dispatcher.InvokeAsync(()=>{
+                if(!main.IsLoaded||main.selectingRegion||!main.IsEnabled)return;
+                if(main.WindowState==WindowState.Minimized)main.WindowState=WindowState.Normal;
+                main.Activate();
+            });
+        },null,System.Threading.Timeout.Infinite,false);
+        try{a.Run(main);}
+        finally{listener.Unregister(null);}
     }
 }

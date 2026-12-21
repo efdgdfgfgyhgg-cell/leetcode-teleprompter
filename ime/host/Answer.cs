@@ -10,7 +10,9 @@ using System.Threading;
 using System.Threading.Tasks;
 
 sealed record Answer(string Code,string Idea);
-sealed class AnswerError(string message):Exception(message);
+sealed class AnswerError(string message,string? reply=null):Exception(message){
+    internal string? Reply {get;}=reply;
+}
 sealed record Preview(string Tail,string More,int Line) {
     internal static string Normalize(string text)=>text.Replace("\r\n","\n").Replace('\r','\n').Replace("\t","    ");
     public static Preview? For(string code,string typed,bool whole) {
@@ -26,7 +28,7 @@ sealed record Preview(string Tail,string More,int Line) {
 
 // This is the only network client. No documents, conversations, tools or filesystem
 // attachments. The caller supplies exactly one confirmed PNG and an optional prompt.
-static class Qwen {
+static partial class Qwen {
     public const int MaxCode=8192, MaxRows=180, MaxLine=223, MaxIdea=175;
     public const int MaxPng=6*1024*1024;
     public const string Model="qwen4-max";
@@ -85,27 +87,6 @@ static class Qwen {
             if(used>limit)throw new AnswerError("千问返回内容过长。");
             return Parse(Encoding.UTF8.GetString(buffer,0,used));
         }finally{Array.Clear(bytes);}
-    }
-    internal static Answer Parse(string raw) {
-        try{
-            var options=new JsonDocumentOptions{MaxDepth=12};
-            using var doc=JsonDocument.Parse(raw,options);
-            var choice=doc.RootElement.GetProperty("choices")[0];
-            if(choice.GetProperty("finish_reason").GetString()!="stop")throw new AnswerError("答案不完整，已保留原练习。");
-            var content=choice.GetProperty("message").GetProperty("content").GetString()??"";
-            using var json=JsonDocument.Parse(content,options);
-            var root=json.RootElement;
-            string code=Preview.Normalize(root.GetProperty("code").GetString()??"").Trim('\n').TrimEnd();
-            string idea=(root.GetProperty("idea").GetString()??"").Trim().Replace('\r',' ').Replace('\n',' ');
-            if(string.IsNullOrWhiteSpace(code))throw new AnswerError("未识别到完整题目，请重新框选。");
-            if(idea.Length is 0 or >MaxIdea||code.Length>MaxCode||code.Split('\n').Any(l=>l.Length>MaxLine)||
-                code.Count(c=>c=='\n')>=MaxRows)throw new AnswerError("模型返回的代码或思路长度不符合练习要求。");
-            if(code.Contains("~~~")||code.Contains(new string((char)96,3))||code.Any(UnsafeCharacter)||idea.Any(UnsafeCharacter))
-                throw new AnswerError("返回格式不适合手敲，已保留原练习。");
-            return new(code,idea);
-        }catch(Exception e)when(e is JsonException or InvalidOperationException or IndexOutOfRangeException or System.Collections.Generic.KeyNotFoundException){
-            throw new AnswerError("没有收到可用的代码和思路，已保留原练习。");
-        }
     }
     static bool UnsafeCharacter(char c)=>c!='\n'&&(char.IsControl(c)||char.GetUnicodeCategory(c)==System.Globalization.UnicodeCategory.Format
         ||c is '\u2028' or '\u2029');

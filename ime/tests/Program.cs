@@ -37,12 +37,60 @@ static class Checks {
         using var stream=new MemoryStream();
         bmp.Save(stream,ImageFormat.Png);return stream.ToArray();
     }
+    static void HistoryChecks(Answer answer){
+        string path=Path.Combine(Path.GetTempPath(),"practice-history-"+Guid.NewGuid().ToString("N"));
+        try{
+            var store=new AnswerHistory(path);
+            Check(!store.Whole&&store.Read(out int errors).Count==0&&errors==0,"empty library");
+            var item=SavedAnswer.Create(0,answer);
+            var second=SavedAnswer.Create(1,new Answer("return 42;","返回结果。"));
+            Check(store.Save(item)&&store.Save(second),"save two captures independently");
+            var file=Path.Combine(path,item.Id.ToString("N")+".dpapi");
+            Check(!System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(file)).Contains("def test"),"encrypted on disk");
+            item=item with {Title="复习 / 返回值",Draft="def tes"};
+            Check(store.Save(item)&&item.Progress=="练习中","rename and keep partial draft");
+            var restored=new AnswerHistory(path).Read(out errors);
+            Check(errors==0&&restored.Count==2&&restored.Contains(item)&&restored.Contains(second),"restore code, idea, language, title and draft");
+            item=item with {Draft=answer.Code.Replace("\n","\r\n")};
+            Check(store.Save(item)&&item.Progress=="已完成"&&new AnswerHistory(path).Read(out errors).Contains(item),"completed text remains after restart");
+            Check(!store.Save(item with {Title="  "})&&!store.Save(item with {Language=9}),"reject invalid updates");
+            File.WriteAllText(Path.Combine(path,"broken.dpapi"),"invalid");
+            Check(store.Read(out errors).Count==2&&errors==1,"isolate bad records");
+            Check(store.SetWhole(true)&&new AnswerHistory(path).Whole&&store.SetWhole(false)&&!new AnswerHistory(path).Whole,"remember and reset F9 mode");
+            Check(!new AnswerHistory(file).Save(item),"report unwritable destination");
+        }finally{
+            if(Directory.Exists(path))Directory.Delete(path,true);
+        }
+    }
     static async Task Offline(){
         var png=Card();
         var fake=new Reply(Valid);
         using var http=new HttpClient(fake);
         var result=await Qwen.SolveAsync(http,"sk-TEST-FIXTURE-PRIVATE",png,Language,"只写函数",default);
         Check(result.Code=="def test():\n    return 42"&&result.Idea=="返回答案。","normalize CRLF and indentation");
+        HistoryChecks(result);
+        string fences=new string((char)96,3);
+        var solution=JsonSerializer.Serialize(new{code=result.Code,idea=result.Idea});
+        Check(Qwen.Parse(Envelope($"答复\n{fences}json\n{solution}\n{fences}"))==result,"JSON in markdown");
+        Check(Qwen.Parse(Envelope($"结果为 {solution}。"))==result,"prose around object");
+        Check(Qwen.Parse(Envelope(JsonSerializer.Serialize(solution)))==result,"double encoded result");
+        Check(Qwen.Parse(Envelope(JsonSerializer.Serialize(new{code=result.Code})))==new Answer(result.Code,Qwen.MissingIdea),"missing idea retains code");
+        Check(Qwen.Parse(Envelope(JsonSerializer.Serialize(new{Code=result.Code,Explanation=result.Idea})))==result,"case insensitive fields");
+        Check(Qwen.Parse(Envelope(JsonSerializer.Serialize(new{代码=result.Code.Split('\n'),思路=result.Idea})))==result,"line array and Chinese fields");
+        Check(Qwen.Parse(Envelope($"{fences}python\n{result.Code}\n{fences}"))==new Answer(result.Code,Qwen.MissingIdea),"standalone code block");
+        Check(Qwen.Parse(Envelope(result.Code))==new Answer(result.Code,Qwen.MissingIdea),"plain Python function");
+        Check(Qwen.Parse(Envelope(solution.Replace("\\n","\n")))==result,"unescaped newline in JSON string");
+        Check(Qwen.Parse(JsonSerializer.Serialize(new{choices=new[]{new{finish_reason="stop",message=new{content=resultObject()}}}}))==result,"object content");
+        object resultObject()=>new{code=result.Code,idea=result.Idea};
+        var segments=new[]{new{type="reasoning",text="PRIVATE"},new{type="text",text=solution}};
+        Check(Qwen.Parse(JsonSerializer.Serialize(new{output=new{choices=new[]{new{finish_reason="stop",message=new{content=segments}}}}}))==result,
+            "text segments exclude reasoning");
+        try{Qwen.Parse(Envelope("unstructured response"));throw new Exception("Missing review");}
+        catch(AnswerError e){Check(e.Reply=="unstructured response"&&!e.Message.Contains("unstructured"),"review only final content locally");}
+        try{Qwen.Parse(Envelope(solution,"length"));throw new Exception("Accepted partial answer");}
+        catch(AnswerError e){Check(e.Reply==null&&e.Message.Contains("截断"),"do not recover truncated answers");}
+        try{Qwen.Parse(Envelope(""));throw new Exception("Accepted empty content");}
+        catch(AnswerError e){Check(e.Reply==null&&e.Message.Contains("正文"),"empty body error separate from format error");}
         Check(fake.Target?.ToString()=="https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions"&&
               fake.Auth=="Bearer sk-TEST-FIXTURE-PRIVATE"&&fake.Hits==1,"single request to Beijing");
         using var payload=JsonDocument.Parse(fake.Payload!);
@@ -60,6 +108,19 @@ static class Checks {
         Check(Preview.For(result.Code,"def test():",true) is {Tail:"",More:"    return 42"},"newline boundary preserves next row");
         Check(Preview.For(result.Code,result.Code,false)==null && Preview.For(result.Code,"different",true)==null,"hide on completion and mismatch");
         Check(Preview.For("a\n\nc","a",true) is {More:"\nc"},"blank line stays in place");
+        const string followCode="class Solution:\n    def twice(n):\n        return n * 2";
+        Check(FollowMatch.Find(followCode,"",false) is {Row:0,Text:"class Solution:"},"follow empty editor");
+        Check(FollowMatch.Find(followCode,"cl",true) is {Row:0,Text:"ass Solution:\n    def twice(n):\n        return n * 2"},"follow multi-line");
+        Check(FollowMatch.Find(followCode,"class Solution:",false) is {Row:0,Text:"↵"},"follow newline marker");
+        Check(FollowMatch.Find(followCode,"// preamble\r\nclass Solution:\r\n\tdef t",false) is {Row:1,Text:"wice(n):"},"follow after existing lines");
+        Check(FollowMatch.Find(followCode,"class Solution:\n    def twice(n):\n  ret",false) is {Row:2,Text:"urn n * 2"},"follow editor indentation");
+        Check(FollowMatch.Find(followCode,followCode,true)==null&&FollowMatch.Find(followCode,"xyz",true)==null,"follow pauses on completion or mismatch");
+        Check(FollowMatch.Find(followCode,new string('a',FollowMatch.Limit+1),false)==null,"follow input window bounded");
+        Check(FollowMatch.Find("first\nprint(1)\nprint(2)","pri",false)==null,"follow ambiguous line suppressed");
+        Check(FollowMatch.Find(followCode,"// 已有文字\ncl",false)?.Text=="ass Solution:","match first row inside an existing file");
+        Check(FollowMatch.Find(followCode,"class Solution:\n",false)?.Text=="    def twice(n):","match next row before indentation");
+        Check(FollowMatch.Find(followCode,"class Sol",false)?.Text=="ution:","follow resumes after deletion");
+        Check(FollowMatch.Find(followCode,"class Solution:\r\n\u00a0\u00a0def t",false)?.Text=="wice(n):","rich text nonbreaking indentation");
         foreach(var (raw,label) in new[]{
             ("PRIVATE broken","invalid JSON"),(Envelope("PRIVATE non JSON"),"bad content"),
             (Envelope("{\"code\":\"x\",\"idea\":\"y\"}","length"),"truncated"),

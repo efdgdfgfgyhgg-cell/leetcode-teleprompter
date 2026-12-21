@@ -206,7 +206,7 @@ partial class Practice {
         }
     }
     async Task TestCapture(Report report) {
-        report.Add("registered-hotkey",Refresh(),shortcutRegistered);
+        report.Add("no-global-keys-while-off",Refresh(),!globalKeys.Active);
         var monitor=System.Windows.Forms.Screen.PrimaryScreen!.WorkingArea;
         using(var pick=new RegionPicker(monitor)){
             pick.Shown+=(_,_)=>pick.BeginInvoke(new Action(()=>{

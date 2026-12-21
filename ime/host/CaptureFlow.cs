@@ -33,11 +33,9 @@ partial class Practice {
         b.Background=ColorOf("#235BBD");b.Foreground=Brushes.White;b.BorderBrush=b.Background;
         b.FontWeight=FontWeights.SemiBold;return b;
     }
-    [DllImport("user32.dll",SetLastError=true)] static extern bool RegisterHotKey(nint hwnd,int id,uint modifiers,uint key);
-    [DllImport("user32.dll")] static extern bool UnregisterHotKey(nint hwnd,int id);
     [DllImport("dwmapi.dll")] static extern int DwmFlush();
-    const int CaptureId=0x4351,HotKeyMessage=0x0312;
-    bool shortcutRegistered,selectingRegion,waiting;
+    const int HotKeyMessage=0x0312;
+    bool selectingRegion,waiting;
     IQuestionService service=new BeijingService();
     HwndSource? messageSource;
     string extraPrompt=Qwen.DefaultPrompt;
@@ -47,39 +45,43 @@ partial class Practice {
         TextTrimming=TextTrimming.CharacterEllipsis,FontSize=13};
     void SetupCapture(StackPanel commands,StackPanel bottom){
         commands.Children.Add(ActionButton(new Button(),"千问设置",Configure));
-        commands.Children.Add(Accent(ActionButton(snap,"框选题面   Ctrl+Alt+Q",()=>StartCapture(false))));
+        commands.Children.Add(Accent(ActionButton(snap,CaptureLabel,()=>StartCapture(false))));
+        snap.MinWidth=150;
         var info=new DockPanel{Margin=new Thickness(0,0,0,7)};
         ActionButton(forget,"解除固定选区",()=>{pinned=null;Notify(Standby());});
-        DockPanel.SetDock(forget,Dock.Right);info.Children.Add(forget);info.Children.Add(cloudNote);
+        DockPanel.SetDock(forget,Dock.Right);info.Children.Add(forget);
         bottom.Children.Insert(0,info);
         SourceInitialized+=(_,_)=>{
             var handle=new WindowInteropHelper(this).Handle;
             messageSource=HwndSource.FromHwnd(handle);
             messageSource?.AddHook(WindowMessage);
-            shortcutRegistered=messageSource!=null&&RegisterHotKey(handle,CaptureId,0x4003,0x51); // Alt+Ctrl+Q, no repeat
             Notify(Standby());
         };
-        Closing+=(_,_)=>{
-            if(shortcutRegistered&&messageSource!=null)UnregisterHotKey(messageSource.Handle,CaptureId);
+        SetupFollow(info);
+        ActionButton(repair,"整理代码",ReviewReply);
+        DockPanel.SetDock(repair,Dock.Right);
+        info.Children.Add(repair);
+        info.Children.Add(cloudNote);
+        Closing+=(_,e)=>{
+            if(e.Cancel)return;
             messageSource?.RemoveHook(WindowMessage);
-            shortcutRegistered=false;
         };
     }
     nint WindowMessage(nint hwnd,int message,nint id,nint details,ref bool handled){
-        if(message==HotKeyMessage&&id==CaptureId){
+        if(message==HotKeyMessage&&globalKeys.Match(id,details,keys,out var action)){
             handled=true;
-            if(ready&&!selectingRegion&&IsEnabled&&!waiting&&!test)
-                Dispatcher.InvokeAsync(()=>StartCapture(true));
+            Dispatcher.InvokeAsync(()=>{
+                if(globalKeys.Match(id,details,keys,out _))RunKey(action);
+            });
         }
         return 0;
     }
-    string Standby()=>!shortcutRegistered?"Ctrl+Alt+Q 已被占用。点击「框选题面」仍可用。":
-        pinned!=null?"固定选区已开启。原窗口按 Ctrl+Alt+Q 直接发送，点击上方按钮可重新框选。":
-        "Qwen4-Max   ·   Ctrl+Alt+Q 框选题面，预览后发送";
+    string Standby()=>pinned!=null?$"固定选区已开启。原窗口按 {KeyName(CommandKey.Capture)} 直接发送，点击上方按钮可重新框选。":
+        (globalKeys.Active?"全局":"主窗口")+"   ·   "+KeyName(CommandKey.Capture)+" 框选题面，预览后发送";
     void Notify(string text,bool error=false){
         cloudNote.Text=text;cloudNote.ToolTip=text;cloudNote.Foreground=error?ColorOf("#AD3C30"):Muted;
         forget.Visibility=pinned==null?Visibility.Collapsed:Visibility.Visible;
-        snap.Content=waiting?"取消请求":shortcutRegistered?"框选题面   Ctrl+Alt+Q":"框选题面";
+        snap.Content=waiting?"取消请求":CaptureLabel;
     }
     void ChangeKey(){
         var path=Path.Combine(AppContext.BaseDirectory,"QwenKey.exe");
@@ -99,7 +101,7 @@ partial class Practice {
     }
     void CancelRequest(){
         requests.Cancel();
-        if(waiting){waiting=false;Notify("已取消本次显示，已发出的请求仍可能计费。");}
+        if(waiting){waiting=false;repair.IsEnabled=true;Notify("已取消本次显示，已发出的请求仍可能计费。");}
     }
     void RestoreForReview(){
         if(!IsVisible)Show();
@@ -115,6 +117,7 @@ partial class Practice {
     }
     async Task CaptureQuestion(bool hotkey){
         if(!ready||selectingRegion||!IsEnabled)return;
+        HideFollow();
         if(waiting){if(!hotkey)CancelRequest();return;}
         if(!service.Configured){
             RestoreForReview();Notify("请先设置北京地域的千问密钥。",true);Configure();return;
@@ -143,7 +146,7 @@ partial class Practice {
                     area=picker.Selected;
                 }
                 await Task.Delay(100);DwmFlush();
-                var candidate=shortcutRegistered?TargetArea.TryBind(prior,area):null;
+                var candidate=(test||globalKeys.Active)?TargetArea.TryBind(prior,area):null;
                 using(var image=CaptureGeometry.Grab(area))png=CaptureGeometry.Png(image);
                 if(candidate!=null&&!candidate.Active())candidate=null;
                 RestoreForReview();hidden=false;
@@ -169,21 +172,30 @@ partial class Practice {
     }
     async Task RequestAnswer(byte[] png,int requested){
         var token=requests.Begin();
-        waiting=true;Notify("正在等待 Qwen4-Max 返回代码和思路…");
+        waiting=true;repair.IsEnabled=false;Notify("正在等待 Qwen4-Max 返回代码和思路…");
         try{
             var answer=await service.Solve(png,languages[requested],extraPrompt,token);
             if(!requests.Owns(token)||!ready||requested!=language)return;
             waiting=false;
+            HoldReply(null,requested);
             AcceptAnswer(answer,requested);
-            Notify($"已收到 {answer.Code.Split('\n').Length} 行代码和思路。按 F9 切换显示。"+(pinned==null?"":"   ·   固定选区已开启"));
+            bool saved=!dirty.Contains(received.Count-1);
+            Notify((saved?"已存入「我的拍题」，可查看完整代码、思路和改名。":"保存失败，请先保留当前窗口并检查目录权限。")+
+                (pinned==null?"":"   ·   固定选区已开启"),!saved);
         }catch(OperationCanceledException){
             if(requests.Owns(token))Notify("请求超时，已保留原练习。",true);
-        }catch(AnswerError e){if(requests.Owns(token))Notify(e.Message,true);}
+        }catch(AnswerError e){
+            if(requests.Owns(token)){
+                HoldReply(e.Reply,requested);
+                Notify("本次拍题 · "+e.Message,true);
+            }
+        }
          catch(HttpRequestException){if(requests.Owns(token))Notify("无法连接千问北京节点，已保留原练习。",true);}
          catch(IOException){if(requests.Owns(token))Notify("接收中断，已保留原练习。",true);}
         finally{
+            repair.IsEnabled=!waiting||requests.Owns(token);
             if(requests.Owns(token)){
-                requests.Cancel();waiting=false;snap.Content=shortcutRegistered?"框选题面   Ctrl+Alt+Q":"框选题面";
+                requests.Cancel();waiting=false;snap.Content=CaptureLabel;
             }
         }
     }
